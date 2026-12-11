@@ -29,6 +29,7 @@ export const SHORTCUT_TEXT = {
   muteToggle: N_("Mute or unmute Mochi"),
   desktopToggle: N_("Send Mochi to the desktop"),
   wardrobeToggle: N_("Open the wardrobe"),
+  toggleGameMode: N_("Toggle Game Mode"),
   island: {
     nextPrev: N_("Next or previous pill"),
     byNumber: N_("Go to pill 1 to 9"),
@@ -56,7 +57,8 @@ export type ShortcutId =
   | "prevPill"
   | "muteToggle"
   | "desktopToggle"
-  | "wardrobeToggle";
+  | "wardrobeToggle"
+  | "toggleGameMode";
 
 export interface ShortcutDef {
   id: ShortcutId;
@@ -81,6 +83,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   def("muteToggle", "Ctrl+Alt+S", true, true),
   def("desktopToggle", "Ctrl+Alt+D", true, true),
   def("wardrobeToggle", "Ctrl+Alt+G", true, true),
+  def("toggleGameMode", "Ctrl+Shift+G", true, true),
 ];
 
 export interface Binding {
@@ -256,14 +259,14 @@ function pressedKey(e: KeyPress): string | null {
 }
 
 /** Turns a key press in the recorder into what to do with it. */
-export function recordPress(e: KeyPress): Recorded {
+export function recordPress(e: KeyPress, allowShiftOnly = false): Recorded {
   if (MODIFIER_KEYS.has(e.key)) return { kind: "pending" };
   const bare = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
   if (e.key === "Escape" && bare) return { kind: "cancel" };
   if ((e.key === "Backspace" || e.key === "Delete") && bare) return { kind: "clear" };
   const key = pressedKey(e);
   if (!key) return { kind: "unsupported" };
-  if (!(e.ctrlKey || e.altKey || e.metaKey)) return { kind: "needsModifier" };
+  if (!(e.ctrlKey || e.altKey || e.metaKey || (allowShiftOnly && e.shiftKey))) return { kind: "needsModifier" };
   const keys = formatKeys({ ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, key });
   // Ctrl+Alt is AltGr on Windows. When the press typed something other than a
   // plain letter, digit or space, this combination is how the user types it.

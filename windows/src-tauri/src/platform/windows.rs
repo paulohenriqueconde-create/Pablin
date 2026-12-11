@@ -10,8 +10,9 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 use ::windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
 use ::windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, POINT, RPC_E_CHANGED_MODE,
+    CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, POINT, RECT, RPC_E_CHANGED_MODE,
 };
+use ::windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HRGN};
 use ::windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -44,10 +45,11 @@ use ::windows::Win32::UI::Shell::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
     IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
     GWL_EXSTYLE, GW_OWNER, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    WS_EX_TOOLWINDOW, IsChild, WindowFromPoint,
 };
 
 use super::LocalTime;
@@ -433,22 +435,121 @@ fn overlay_bits(ex: isize) -> isize {
 /// put back right after, queued on the UI thread behind that change (the cursor
 /// polls call this from their own threads).
 pub fn set_click_through(win: &WebviewWindow, ignore: bool) {
-    let _ = win.set_ignore_cursor_events(ignore);
     let w = win.clone();
     let _ = win.run_on_main_thread(move || {
-        let Some(hwnd) = hwnd_of(&w) else { return };
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let want = overlay_bits(ex);
-            if want != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        let (current, _) = island_input(&w).unwrap_or((ignore, false));
+        let _ = w.set_ignore_cursor_events(current);
+        let restore = w.clone();
+        let _ = w.run_on_main_thread(move || {
+            let Some(hwnd) = hwnd_of(&restore) else { return };
+            unsafe {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let mut want = overlay_bits(ex);
+                if let Some((ignore, activating)) = island_input(&restore) {
+                    if activating {
+                        want &= !(WS_EX_NOACTIVATE.0 as isize);
+                    } else {
+                        want |= WS_EX_NOACTIVATE.0 as isize;
+                    }
+                    if ignore {
+                        want |= (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
+                    } else {
+                        want &= !(WS_EX_TRANSPARENT.0 as isize);
+                    }
+                }
+                if want != ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+                }
             }
-        }
+        });
     });
 }
 
-/// Click-through here is the poll's WS_EX_TRANSPARENT toggle, not a region.
+fn island_input(win: &WebviewWindow) -> Option<(bool, bool)> {
+    if win.label() != crate::island::WINDOW_LABEL {
+        return None;
+    }
+    win.app_handle()
+        .try_state::<crate::Shared>()
+        .map(|state| state.gate.window_input())
+}
+
+/// The expanded Windows panel uses the cursor poll instead of GTK's input shape.
 pub fn set_input_region(_win: &WebviewWindow, _rect: Option<(f64, f64, f64, f64)>) {}
+
+/// Clip the native window to the centered pill so hit-testing also works across
+/// processes, even if the physical window is larger than the pill on this display.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RegionShape {
+    left: i32,
+    width: i32,
+    height: i32,
+    radius: i32,
+}
+
+#[derive(Default)]
+pub struct PillRegionCache(std::sync::Mutex<Option<(usize, Option<RegionShape>)>>);
+
+pub fn set_island_pill_region(
+    win: &WebviewWindow,
+    pill: Option<(f64, f64, f64)>,
+    cache: &PillRegionCache,
+) {
+    let Some(hwnd) = hwnd_of(win) else { return };
+    let shape = if let Some((w, h, radius)) = pill {
+        let Ok(size) = win.inner_size() else { return };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let width = (w.clamp(0.0, crate::island::PANEL_W) * scale).round() as i32;
+        let height = (h.clamp(0.0, crate::island::PANEL_H) * scale).round() as i32;
+        let radius = ((radius * scale).round() as i32).clamp(0, height.min(width / 2));
+        let left = (size.width as i32 - width) / 2;
+        Some(if width == 0 || height == 0 {
+            RegionShape { left: 0, width: 0, height: 0, radius: 0 }
+        } else {
+            RegionShape { left, width, height, radius }
+        })
+    } else {
+        None
+    };
+    let key = (hwnd.0 as usize, shape);
+    if *cache.0.lock().unwrap() == Some(key) {
+        return;
+    }
+    let region = match shape {
+        Some(RegionShape { left, width, height, radius: 0 }) => unsafe {
+            CreateRectRgn(left, 0, left + width, height)
+        },
+        Some(RegionShape { left, width, height, radius }) => unsafe {
+            // Extend the rounded top above the window, leaving the bottom corners rounded.
+            CreateRoundRectRgn(left, -radius, left + width, height, 2 * radius, 2 * radius)
+        },
+        None => HRGN::default(),
+    };
+    if pill.is_some() && region.is_invalid() {
+        return;
+    }
+    // On success Windows takes ownership. On failure the caller must free it.
+    unsafe {
+        if SetWindowRgn(hwnd, (!region.is_invalid()).then_some(region), true) != 0 {
+            *cache.0.lock().unwrap() = Some(key);
+        } else if !region.is_invalid() {
+            let _ = DeleteObject(region.into());
+        }
+    }
+}
+
+pub fn island_under_pointer(win: &WebviewWindow, cx: f64, cy: f64) -> bool {
+    let Some(hwnd) = hwnd_of(win) else { return false };
+    let point = POINT { x: cx as i32, y: cy as i32 };
+    let mut bounds = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut bounds) }.is_ok()
+        && (point.x < bounds.left || point.x >= bounds.right || point.y < bounds.top || point.y >= bounds.bottom)
+    {
+        return false;
+    }
+    let hit = unsafe { WindowFromPoint(point) };
+    hit == hwnd || unsafe { IsChild(hwnd, hit).as_bool() }
+}
 
 /// The cursor poll already parks itself with the island (island.rs): nothing to do.
 pub fn set_pointer_watch(_active: bool) {}
@@ -522,32 +623,181 @@ pub fn create_private_pipe(
 /// Whether a program runs (by its executable's name, any case): the Mail pill asks for
 /// OUTLOOK.EXE before it starts PowerShell, so a closed Outlook costs nothing.
 pub fn process_running(exe: &str) -> bool {
-    process_table().values().any(|p| p.exe.eq_ignore_ascii_case(exe))
+    any_process_running(&[exe])
+}
+
+/// One snapshot for all editions of an app. Stop at the first match.
+pub fn any_process_running(executables: &[&str]) -> bool {
+    visit_processes(|entry| {
+        let image = process_image(entry);
+        executables.iter().any(|exe| wide_eq_ignore_ascii_case(image, exe))
+    })
+}
+
+pub(crate) fn process_has_image(pid: u32, executables: &[&str]) -> bool {
+    use ::windows::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(process);
+        result.is_ok() && path[..len as usize].rsplit(|c| *c == u16::from(b'\\') || *c == u16::from(b'/')).next()
+            .is_some_and(|name| executables.iter().any(|exe| wide_eq_ignore_ascii_case(name, exe)))
+    }
+}
+
+use ::windows::Win32::Media::Audio::{IAudioSessionControl2, IMMDeviceEnumerator, ISimpleAudioVolume};
+
+pub struct AppAudioSession {
+    owner: IAudioSessionControl2,
+    pub volume: ISimpleAudioVolume,
+}
+
+impl AppAudioSession {
+    pub fn instance_id(&self) -> Option<String> {
+        use ::windows::Win32::System::Com::CoTaskMemFree;
+        unsafe {
+            let ptr = self.owner.GetSessionInstanceIdentifier().ok()?;
+            if ptr.is_null() {
+                return None;
+            }
+            let value = ptr.to_string().ok();
+            CoTaskMemFree(Some(ptr.0.cast()));
+            value
+        }
+    }
+}
+
+/// Render sessions for the supplied executables, including per-app output routing. Caller owns COM.
+pub fn app_audio_sessions(devices: &IMMDeviceEnumerator, executables: &[&str], active_only: bool) -> ::windows::core::Result<Vec<AppAudioSession>> {
+    use ::windows::core::Interface;
+    use ::windows::Win32::Media::Audio::{eRender, AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionManager2, DEVICE_STATE_ACTIVE};
+    use ::windows::Win32::System::Com::CLSCTX_ALL;
+    let mut out = Vec::new();
+    let mut scan_error = None;
+    unsafe {
+        let endpoints = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..endpoints.GetCount()? {
+            let scan = endpoints.Item(i)
+                .and_then(|device| device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None))
+                .and_then(|manager| manager.GetSessionEnumerator())
+                .and_then(|sessions| Ok((sessions.GetCount()?, sessions)));
+            let (count, sessions) = match scan {
+                Ok(scan) => scan,
+                Err(error) => {
+                    scan_error = Some(error);
+                    continue;
+                }
+            };
+            for j in 0..count {
+                let Ok(control) = sessions.GetSession(j) else { continue };
+                let Ok(state) = control.GetState() else { continue };
+                if state == AudioSessionStateExpired || (active_only && state != AudioSessionStateActive) {
+                    continue;
+                }
+                let Ok(owner) = control.cast::<IAudioSessionControl2>() else { continue };
+                let pid = owner.GetProcessId().unwrap_or(0);
+                if pid != 0 && process_has_image(pid, executables) {
+                    match control.cast::<ISimpleAudioVolume>() {
+                        Ok(volume) => out.push(AppAudioSession { owner, volume }),
+                        Err(error) => scan_error = Some(error),
+                    }
+                }
+            }
+        }
+    }
+    if let (true, Some(error)) = (out.is_empty(), scan_error) {
+        return Err(error);
+    }
+    Ok(out)
+}
+
+/// Send a single validated key chord. Leave the user's own keyboard state alone.
+pub fn send_shortcut(key: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        VK_LWIN, VK_RWIN,
+    };
+    let key = VIRTUAL_KEY(key);
+    if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, key]
+        .iter().any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
+    {
+        return false;
+    }
+    let modifiers = [(VK_CONTROL, ctrl), (VK_SHIFT, shift), (VK_MENU, alt)];
+    let keys: Vec<_> = modifiers.into_iter().filter_map(|(vk, on)| on.then_some(vk))
+        .chain(std::iter::once(key)).collect();
+    let event = |vk, up| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } },
+    };
+    let events: Vec<_> = keys.iter().map(|&vk| event(vk, false))
+        .chain(keys.iter().rev().map(|&vk| event(vk, true))).collect();
+    let size = std::mem::size_of::<INPUT>() as i32;
+    let sent = unsafe { SendInput(&events, size) } as usize;
+    if sent == events.len() {
+        return true;
+    }
+    let held = sent.min(keys.len()).saturating_sub(sent.saturating_sub(keys.len()));
+    if held > 0 {
+        let releases: Vec<_> = keys[..held].iter().rev().map(|&vk| event(vk, true)).collect();
+        unsafe { SendInput(&releases, size) };
+    }
+    false
+}
+
+pub fn wide_eq_ignore_ascii_case(value: &[u16], expected: &str) -> bool {
+    fn lower(c: u16) -> u16 {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + u16::from(b'a' - b'A')
+        } else {
+            c
+        }
+    }
+    value.iter().copied().map(lower).eq(expected.encode_utf16().map(lower))
+}
+
+fn process_image(entry: &PROCESSENTRY32W) -> &[u16] {
+    let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+    &entry.szExeFile[..len]
+}
+
+/// Return true when the visitor requests an early stop.
+fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W) -> bool) -> bool {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let _handle = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    while more {
+        if visit(&entry) {
+            return true;
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+    }
+    false
 }
 
 /// Every process, by ID: its parent and its executable's name.
 fn process_table() -> HashMap<u32, Proc> {
     let mut out = HashMap::new();
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more {
-            let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
-            out.insert(
-                entry.th32ProcessID,
-                Proc {
-                    parent: entry.th32ParentProcessID,
-                    exe: String::from_utf16_lossy(&entry.szExeFile[..len]),
-                },
-            );
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-    }
+    visit_processes(|entry| {
+        out.insert(
+            entry.th32ProcessID,
+            Proc {
+                parent: entry.th32ParentProcessID,
+                exe: String::from_utf16_lossy(process_image(entry)),
+            },
+        );
+        false
+    });
     out
 }
 
@@ -593,7 +843,7 @@ pub fn window_owners(ancestors: &[u32]) -> Vec<u32> {
     first_with_window(ancestors).into_iter().collect()
 }
 
-fn bring_forward(raw: isize) -> bool {
+pub(crate) fn bring_forward(raw: isize) -> bool {
     let hwnd = HWND(raw as *mut _);
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
@@ -701,6 +951,12 @@ fn open_claude_with(
 
 /// The MSIX manifest registers `claude`; let Windows resolve its current install.
 fn activate_claude_protocol() -> bool {
+    open_shell_target("claude://")
+}
+
+/// Opens one destination through the shell's registered handler.
+pub fn open_shell_target(target: &str) -> bool {
+    let target = HSTRING::from(target);
     unsafe {
         let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         // A Tauri thread may already use MTA. Keep that apartment: the Shell can
@@ -712,7 +968,7 @@ fn activate_claude_protocol() -> bool {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
             lpVerb: w!("open"),
-            lpFile: w!("claude://"),
+            lpFile: PCWSTR(target.as_ptr()),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
@@ -743,14 +999,27 @@ pub fn windows_terminal() -> Option<PathBuf> {
 /// FOS_PICKFOLDERS), over the island, `start` open in it. Runs on a thread of
 /// its own, in a single-threaded apartment as the Shell's dialogs want.
 pub fn pick_folder(app: &AppHandle, start: Option<&str>, title: &str) -> Option<String> {
+    pick_destination(app.get_webview_window(crate::island::WINDOW_LABEL), start, title, true)
+}
+
+pub fn pick_launcher_destination(app: &AppHandle, folder: bool, title: &str) -> Option<String> {
+    pick_destination(app.get_webview_window(crate::HUB_LABEL), None, title, folder)
+}
+
+fn pick_destination(
+    owner: Option<WebviewWindow>,
+    start: Option<&str>,
+    title: &str,
+    folder: bool,
+) -> Option<String> {
     use ::windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use ::windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use ::windows::Win32::UI::Shell::{
         FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
-        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        FOS_FILEMUSTEXIST, FOS_NODEREFERENCELINKS, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
 
-    let owner = app
-        .get_webview_window(crate::island::WINDOW_LABEL)
+    let owner = owner
         .and_then(|w| hwnd_of(&w))
         .map(|h| h.0 as isize);
     let start = start.map(HSTRING::from);
@@ -762,8 +1031,16 @@ pub fn pick_folder(app: &AppHandle, start: Option<&str>, title: &str) -> Option<
         }
         let picked = (|| -> Option<String> {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-            let options = dialog.GetOptions().ok()?;
-            dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+            let options = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
+            if folder {
+                dialog.SetOptions(options | FOS_PICKFOLDERS).ok()?;
+            } else {
+                dialog.SetOptions(options | FOS_FILEMUSTEXIST | FOS_NODEREFERENCELINKS).ok()?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("*.exe, *.lnk"),
+                    pszSpec: w!("*.exe;*.lnk"),
+                }]).ok()?;
+            }
             let _ = dialog.SetTitle(&title);
             if let Some(start) = &start {
                 if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(start, None) {

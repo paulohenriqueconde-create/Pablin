@@ -11,6 +11,12 @@ mod cli_relay;
 mod codex_plan;
 mod config_file;
 mod desktop;
+mod discord;
+mod gamemode;
+mod pulso;
+mod opens;
+#[cfg(windows)]
+mod ponto;
 mod files;
 mod flow;
 mod github;
@@ -22,6 +28,7 @@ mod integrations;
 mod calcom;
 mod island;
 mod launch;
+mod launcher;
 mod local_chat;
 mod log;
 mod mail;
@@ -41,12 +48,15 @@ mod shortcuts;
 mod sounds;
 mod speech;
 mod spotify;
+mod system_controls;
 mod tray;
 mod update;
 mod voice;
 #[cfg(windows)]
 mod webview_drop;
 mod webview_memory;
+#[cfg(windows)]
+mod webview_permissions;
 mod whatsapp;
 
 use std::process::Command;
@@ -100,13 +110,16 @@ fn boot(app: AppHandle, shared: State<Shared>) -> BootInfo {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
-    let (settings, screen_changed, autostart_changed, shortcuts_changed) = {
+    let (settings, position_changed, autostart_changed, shortcuts_changed) = {
         let mut current = shared.settings.lock().unwrap();
-        let screen_changed = current.screen != settings.screen;
+        let offset = island::clamp_vertical_offset(settings.island_vertical_offset);
+        let position_changed = current.screen != settings.screen || current.island_vertical_offset != offset;
         let autostart_changed = current.autostart != settings.autostart;
         let shortcuts_changed = current.shortcuts != settings.shortcuts;
         // Where Mochi sits on the desktop is desktop.rs's to say, not a webview's.
         let mut settings = settings.clone();
+        settings.launcher = current.launcher.clone();
+        settings.island_vertical_offset = offset;
         settings.desktop_mochi = current.desktop_mochi.clone();
         // Same for the phone link: only its own commands turn it on or off.
         settings.phone_link = current.phone_link;
@@ -124,7 +137,7 @@ fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
         // Antigravity approvals: only their own switch changes them (agy_approvals.rs).
         settings.agy_approvals_enabled = current.agy_approvals_enabled;
         *current = settings;
-        (current.clone(), screen_changed, autostart_changed, shortcuts_changed)
+        (current.clone(), position_changed, autostart_changed, shortcuts_changed)
     };
     if let Err(err) = settings::save(&settings) {
         log::line(format!("could not save settings: {err}"));
@@ -136,14 +149,17 @@ fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
             eprintln!("[coucou] autostart: {err}");
         }
     }
-    if screen_changed {
+    if position_changed {
         let collapsed = shared.gate.collapsed.load(Ordering::Relaxed);
         let size = *shared.gate.collapsed_size.lock().unwrap();
-        island::apply_geometry(&app, &settings.screen, collapsed.then_some(size));
+        island::apply_geometry(&app, &settings.screen, settings.island_vertical_offset, collapsed.then_some(size));
+        #[cfg(windows)]
+        island::refresh_pill_region(&app, &shared.gate);
     }
     integrations::settings_saved(&app, &settings.active_integrations);
     spotify::sync(&app, &settings.active_integrations);
     whatsapp::sync(&settings.active_integrations);
+    opens::sync_calls(&app);
     if shortcuts_changed {
         shortcuts::apply(&app, &settings.shortcuts);
     }
@@ -176,8 +192,14 @@ fn language_changed(app: &AppHandle) {
 /// cursor poll; anything else → full panel and 60 Hz polling.
 #[tauri::command]
 fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool, width: Option<f64>, height: Option<f64>) {
-    let pref = shared.settings.lock().unwrap().screen.clone();
-    shared.gate.collapsed.store(collapsed, Ordering::Relaxed);
+    let (pref, offset) = {
+        let settings = shared.settings.lock().unwrap();
+        (settings.screen.clone(), settings.island_vertical_offset)
+    };
+    if collapsed {
+        shared.gate.set_activating(false);
+    }
+    shared.gate.collapsed.store(collapsed, Ordering::Release);
     // An older page sends no size: the wake strip, as before.
     let size = island::clamp_collapsed((width.unwrap_or(island::STRIP_W), height.unwrap_or(island::STRIP_H)));
     *shared.gate.collapsed_size.lock().unwrap() = size;
@@ -186,8 +208,8 @@ fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool, width: 
     if collapsed {
         shared.gate.set_active(false);
     }
-    island::apply_geometry(&app, &pref, collapsed.then_some(size));
-    // The closed island must always take the mouse, and a resize invalidates the flag.
+    island::apply_geometry(&app, &pref, offset, collapsed.then_some(size));
+    // A resize invalidates the hit-test; reinstall the new window shape.
     island::refresh_click_through(&app, &shared.gate);
     shared.gate.set_active(!collapsed);
     platform::set_pointer_watch(!collapsed);
@@ -195,16 +217,16 @@ fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool, width: 
 
 /// The front end pushes the island shape; Rust decides click-through from it.
 #[tauri::command]
-fn set_island_rect(app: AppHandle, shared: State<Shared>, x: f64, y: f64, width: f64, height: f64) {
-    shared.gate.set_rect(island::IslandRect { x, y, w: width, h: height });
-    // Without the cursor poll the input region is the click-through: it follows the island.
-    if !platform::CURSOR_POLL {
-        island::refresh_click_through(&app, &shared.gate);
-    }
+fn set_island_rect(app: AppHandle, shared: State<Shared>, x: f64, y: f64, width: f64, height: f64, pill_radius: Option<f64>) {
+    island::update_hit_rect(&app, &shared.gate, island::IslandRect { x, y, w: width, h: height, pill_radius });
 }
 
 #[tauri::command]
-fn focus_window(app: AppHandle, focused: bool) {
+fn focus_window(app: AppHandle, shared: State<Shared>, focused: bool) {
+    if focused && shared.gate.game_blocks_input() {
+        return;
+    }
+    shared.gate.set_activating(focused);
     let Some(win) = island::window(&app) else { return };
     platform::set_activating(&win, focused);
     if focused {
@@ -214,10 +236,15 @@ fn focus_window(app: AppHandle, focused: bool) {
 
 #[tauri::command]
 fn reposition(app: AppHandle, shared: State<Shared>) {
-    let pref = shared.settings.lock().unwrap().screen.clone();
+    let (pref, offset) = {
+        let settings = shared.settings.lock().unwrap();
+        (settings.screen.clone(), settings.island_vertical_offset)
+    };
     let collapsed = shared.gate.collapsed.load(Ordering::Relaxed);
     let size = *shared.gate.collapsed_size.lock().unwrap();
-    island::apply_geometry(&app, &pref, collapsed.then_some(size));
+    island::apply_geometry(&app, &pref, offset, collapsed.then_some(size));
+    #[cfg(windows)]
+    island::refresh_pill_region(&app, &shared.gate);
 }
 
 /// The panel is laid out in CSS px against the window's own scale. If the webview
@@ -402,8 +429,11 @@ fn quit_app(app: AppHandle) {
 /// Tray → Pause. Paused means paused: the pollers stop talking to the network,
 /// not just the island stopping showing things.
 #[tauri::command]
-fn set_paused(paused: bool) {
+fn set_paused(app: AppHandle, paused: bool) {
+    #[cfg(windows)]
+    app.state::<Shared>().gate.suspend_hover(paused);
     integrations::set_paused(paused);
+    opens::set_paused(&app, paused);
 }
 
 // ── Claude Code hooks ─────────────────────────────────────────────────────────
@@ -895,6 +925,10 @@ pub fn run() {
     if platform::global_shortcuts_blocked().is_none() {
         builder = builder.plugin(shortcuts::plugin());
     }
+    #[cfg(windows)]
+    {
+        builder = builder.manage(ponto::PontoState::default());
+    }
 
     builder
         .manage(Shared {
@@ -938,6 +972,10 @@ pub fn run() {
             open_session,
             launch::launch_session,
             launch::pick_folder,
+            launcher::launcher_defaults,
+            launcher::launcher_open,
+            launcher::launcher_pick,
+            launcher::launcher_save,
             launch::drop_into_session,
             open_claude_desktop,
             open_file_in_vscode,
@@ -1034,12 +1072,74 @@ pub fn run() {
             sounds::reveal_sounds_folder,
             sounds::reload_sounds,
             spotify::spotify_refresh,
+            spotify::compact_media,
+            spotify::spotify_audio_volume,
             spotify::spotify_control,
             spotify::spotify_open,
-            spotify::spotify_installed,
+            spotify::spotify_search_tracks,
+            spotify::spotify_get_album_tracks,
+            spotify::spotify_get_artist_overview,
+            spotify::spotify_auth_status,
+            spotify::spotify_connect,
+            spotify::spotify_disconnect,
+            spotify::spotify_play_track,
+            spotify::spotify_play_context,
+            spotify::spotify_play_tracks,
+            system_controls::get_system_controls,
+            system_controls::get_screen_brightness,
+            system_controls::toggle_bluetooth,
+            system_controls::toggle_wifi,
+            system_controls::set_system_volume,
+            system_controls::set_screen_brightness,
+            system_controls::open_windows_settings_uri,
+            discord::discord_status,
+            discord::discord_snapshot,
+            discord::discord_request_access,
+            discord::discord_open,
+            discord::discord_notification_settings,
+            gamemode::game_mode_state,
+            gamemode::game_mode_set_enabled,
+            pulso::search_pulso_devices,
+            pulso::get_pulso_device_detail,
+            pulso::pulso_credential_kind,
+            pulso::pulso_set_credential,
+            pulso::pulso_clear_credential,
+            pulso::pulso_test_connection,
+            opens::opens_credential_kind,
+            opens::opens_set_credential,
+            opens::opens_clear_credential,
+            opens::opens_test_connection,
+            opens::opens_get_state,
+            opens::opens_set_pause,
+            opens::opens_unpause,
+            opens::opens_dial,
+            opens::opens_call_state,
+            opens::opens_call_action,
+            opens::opens_allow_notifications,
+            #[cfg(windows)]
+            ponto::ponto_account,
+            #[cfg(windows)]
+            ponto::ponto_login,
+            #[cfg(windows)]
+            ponto::ponto_disconnect,
+            #[cfg(windows)]
+            ponto::ponto_get_status,
+            #[cfg(windows)]
+            ponto::ponto_register,
+            discord::discord_voice_action,
+            discord::discord_voice_state,
+            #[cfg(windows)]
+            discord::rpc::discord_rpc_status,
+            #[cfg(windows)]
+            discord::rpc::discord_rpc_connect,
+            #[cfg(windows)]
+            discord::rpc::discord_rpc_disconnect,
+            discord::discord_clear_notifications,
             whatsapp::whatsapp_island,
             whatsapp::whatsapp_open,
             whatsapp::whatsapp_close,
+            whatsapp::whatsapp_media,
+            whatsapp::whatsapp_open_media,
             whatsapp::whatsapp_open_app,
             whatsapp::whatsapp_send,
             whatsapp::whatsapp_ignore,
@@ -1117,7 +1217,9 @@ pub fn run() {
                 platform::make_non_activating(&win);
                 #[cfg(windows)]
                 webview_drop::install(&handle);
-                island::apply_geometry(&handle, &loaded.screen, None);
+                #[cfg(windows)]
+                webview_permissions::install(&handle);
+                island::apply_geometry(&handle, &loaded.screen, loaded.island_vertical_offset, None);
                 let _ = win.show();
             }
             gate.collapsed.store(false, Ordering::Relaxed);
@@ -1138,6 +1240,7 @@ pub fn run() {
             spotify::sync(&handle, &loaded.active_integrations);
             // WhatsApp (experimental): nothing runs unless it is turned on and its pill is active.
             whatsapp::start(&handle, &loaded.active_integrations);
+            opens::sync_calls(&handle);
             shortcuts::apply(&handle, &loaded.shortcuts);
             // New versions: nothing goes to GitHub until the user agrees (update.rs).
             update::start(handle.clone());
@@ -1161,6 +1264,9 @@ pub fn run() {
                 notes::shutdown(app);
                 // GOWA started by Coucou stops with it; the conversations were only in memory.
                 whatsapp::shutdown();
+                discord::shutdown();
+                opens::shutdown(app);
+                gamemode::shutdown(app);
             }
         });
 }

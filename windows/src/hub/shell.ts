@@ -14,7 +14,7 @@ import { searchSettings, type SettingsSearchHit } from "./search";
 
 export type PageId =
   | "dictation" | "notes" | "insights" | "dictionary" | "snippets" | "styles" | "flowsettings"
-  | "general" | "pills" | "agents" | "chat" | "voice" | "integrations" | "phone" | "shortcuts"
+  | "general" | "pills" | "agents" | "chat" | "voice" | "integrations" | "ponto" | "phone" | "shortcuts"
   | "mailOverview" | "mailRules" | "mailBanned" | "mailVIP";
 
 interface PageDef {
@@ -42,6 +42,7 @@ export const NOTCH_PAGES: PageDef[] = [
   { id: "chat", icon: "chat", title: () => t("Chat"), subtitle: () => t("The AI of the island's chat, with your own keys.") },
   { id: "voice", icon: "wave", title: () => "OK Coucou" },
   { id: "integrations", icon: "puzzle", title: () => t("Integrations"), subtitle: () => t("Stripe, GitHub, Vercel, n8n, Notion and the rest.") },
+  { id: "ponto", icon: "clock", title: () => "Ponto Meu" },
   { id: "phone", icon: "phone", title: () => t("Android phone"), subtitle: () => t("Your agents and their approvals on your Android phone, over your Wi-Fi.") },
   { id: "shortcuts", icon: "keyboard", title: () => t("Shortcuts"), subtitle: () => t("The keys that open the island and its actions.") },
 ];
@@ -68,6 +69,9 @@ export interface HubContext {
   hero(page: PageId, title: string, subtitle: string | null, actions?: HTMLElement[], compact?: boolean): HTMLElement;
   /** Set by a page: called when the page is left. */
   onLeave?: () => void;
+  onVisibilityChanged?: () => void;
+  readonly visible: boolean;
+  onModelsChanged?: (models: ModelsStatus, previous: ModelsStatus) => void;
 }
 
 export type FlowPageRenderer = (container: HTMLElement, ctx: HubContext) => void | Promise<void>;
@@ -76,7 +80,7 @@ export interface HubOptions {
   version: string;
   flowPages: Partial<Record<PageId, FlowPageRenderer>>;
   /** Draws the island's settings for one of the Notch pages into `container`. */
-  renderNotch(page: PageId, container: HTMLElement): Promise<void>;
+  renderNotch(page: PageId, container: HTMLElement, ctx: HubContext): Promise<void>;
 }
 
 const DEFAULT_STATUS: FlowStatus = {
@@ -97,11 +101,24 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
   document.body.classList.add("hub-window");
   // The window is created hidden and only shown and hidden afterwards: its
   // canvases animate only while it is on screen (#792).
-  await onEvent<boolean>("hub-visible", setWindowShown);
+  let mounted: HubContext | null = null;
+  let pendingPage: HubContext | null = null;
+  let windowShown = false;
+  let receivedVisibility = false;
+  await onEvent<boolean>("hub-visible", (shown) => {
+    receivedVisibility = true;
+    windowShown = shown;
+    setWindowShown(shown);
+    mounted?.onVisibilityChanged?.();
+  });
+  document.addEventListener("visibilitychange", () => mounted?.onVisibilityChanged?.());
   // While you dictate: the loudest of the pill's bands.
   await onEvent<number[]>("flow-bands", (bands) => setVoiceLevel(Math.max(0, ...bands)));
   const shown = await FlowBridge.hubShown();
-  if (shown !== null) setWindowShown(shown);
+  if (!receivedVisibility) {
+    windowShown = shown ?? true;
+    if (shown !== null) setWindowShown(shown);
+  }
   let current: PageId = "dictation";
   let activeAnchor: string | null = null;
   let searchHits: SettingsSearchHit[] = [];
@@ -113,7 +130,10 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
   const scroll = h("div", { class: "hub-scroll" });
   let rendering = 0;
 
-  const ctx: HubContext = {
+  const pageContext = (): HubContext => ({
+    get visible() {
+      return windowShown && !document.hidden;
+    },
     get status() {
       return status;
     },
@@ -131,7 +151,7 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
       await FlowBridge.setPrefs(next);
     },
     hero: (page, title, subtitle, actions = [], compact = false) => hero(page, title, subtitle, actions, compact),
-  };
+  });
 
   function drawStatus() {
     clear(statusLine);
@@ -161,14 +181,17 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
 
   async function show(page: PageId, targetAnchor?: string) {
     const def = ALL.find((p) => p.id === page) ?? FLOW_PAGES[0];
-    ctx.onLeave?.();
-    ctx.onLeave = undefined;
+    mounted?.onLeave?.();
+    mounted = null;
+    pendingPage?.onLeave?.();
     current = def.id;
     activeAnchor = targetAnchor ?? null;
     for (const [id, el] of items) el.classList.toggle("on", id === current);
     updateSearchRowHighlights();
     const token = ++rendering;
     const page_ = h("div", { class: "hub-page" });
+    const ctx = pageContext();
+    pendingPage = ctx;
     const renderer = opts.flowPages[def.id];
     if (renderer) {
       await renderer(page_, ctx);
@@ -176,11 +199,17 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
       page_.append(hero(def.id, def.title(), def.subtitle?.() ?? null));
       const container = h("div", { id: "settings-root" });
       page_.append(container);
-      await opts.renderNotch(def.id, container);
+      await opts.renderNotch(def.id, container, ctx);
     }
-    if (token !== rendering) return;
+    if (token !== rendering) {
+      ctx.onLeave?.();
+      return;
+    }
+    pendingPage = null;
     clear(scroll);
     scroll.append(page_);
+    mounted = ctx;
+    ctx.onVisibilityChanged?.();
     if (targetAnchor) {
       const el = page_.querySelector(`[data-anchor="${targetAnchor}"]`) as HTMLElement | null;
       if (el) {
@@ -242,7 +271,7 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
     return heading;
   };
   group("Flow", FLOW_PAGES);
-  const notchGroup = group(t("Notch"), NOTCH_PAGES);
+  const notchGroup = group(t("Notch"), NOTCH_PAGES.filter((p) => p.id !== "ponto" || status.platform === "windows"));
   if (status.platform === "windows") group("Mail", MAIL_PAGES);
 
   function renderSearchResults() {
@@ -328,8 +357,10 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
     drawStatus();
   });
   void onEvent<ModelsStatus>("speech-models", (models) => {
+    const previous = status.models;
     status = { ...status, models };
     drawStatus();
+    mounted?.onModelsChanged?.(models, previous);
   });
   return {
     redraw: () => {

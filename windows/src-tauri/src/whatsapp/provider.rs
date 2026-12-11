@@ -107,6 +107,46 @@ impl Http {
     async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<(Vec<u8>, u16), WaError> {
         self.call(Method::GET, path, query, None, Duration::from_secs(10)).await
     }
+
+    async fn media_file(&self, path: &str) -> Option<Vec<u8>> {
+        let url = endpoint(&self.base, path, &[])?;
+        let mut req = self.client.get(url).timeout(Duration::from_secs(10));
+        for (key, value) in &self.headers {
+            req = req.header(*key, value);
+        }
+        let response = req.send().await.ok()?.error_for_status().ok()?;
+        crate::net::read_capped(response, super::media::MAX_FILE_BYTES).await.ok()
+    }
+}
+
+/// GOWA returns a path on its static server after decrypting the message media.
+fn media_path(base: &Url, data: &[u8]) -> Option<String> {
+    const PREFIX: &str = "/statics/media/";
+    let result = gowa::results(data)?;
+    let validate = |path: &str| {
+        let name = path.strip_prefix(PREFIX)?;
+        let lower = name.to_ascii_lowercase();
+        if lower.split('/').any(|s| s.is_empty() || s.ends_with(['.', ' ']) || s.ends_with("%20"))
+            || name.contains(['\\', '?', '#', ':']) || name.chars().any(char::is_control)
+            || ["%2e", "%2f", "%5c", "%25", "%00", "%3a"].iter().any(|escape| lower.contains(escape))
+        {
+            return None;
+        }
+        Some(path.to_owned())
+    };
+    if let Some(url) = result.get("file_url").and_then(Value::as_str).and_then(|s| Url::parse(s).ok()) {
+        if url.origin() == base.origin() && url.username().is_empty() && url.password().is_none() {
+            if let Some(path) = url.path().strip_prefix(base.path().trim_end_matches('/')).and_then(validate) {
+                return Some(path);
+            }
+        }
+    }
+    let path = result.get("file_path")?.as_str()?.replace('\\', "/");
+    let path = path.strip_prefix("./").unwrap_or(&path).trim_start_matches('/');
+    let name = path.strip_prefix("statics/media/")?;
+    // A filesystem path is literal, so encode each name before using it in a URL.
+    let name = name.split('/').map(path_component).collect::<Vec<_>>().join("/");
+    validate(&format!("{PREFIX}{name}"))
 }
 
 fn basic_auth(credential: &str) -> String {
@@ -126,6 +166,16 @@ pub struct Qr {
 }
 
 impl Provider {
+    pub async fn visual_media(&self, chat: &str, message_id: &str) -> Option<Vec<u8>> {
+        let Provider::Gowa { http, device } = self else { return None };
+        let id = Self::gowa_id(http, device).await.ok()?;
+        let path = format!("/message/{}/download", path_component(message_id));
+        let query = [("phone", chat.to_owned()), ("device_id", id)];
+        let (data, status) = http.call(Method::GET, &path, &query, None, Duration::from_secs(35)).await.ok()?;
+        Self::gowa_check(&data, status).ok()?;
+        http.media_file(&media_path(&http.base, &data)?).await
+    }
+
     pub fn new(kind: Kind, base: Url, credential: Option<String>) -> Result<Provider, WaError> {
         let credential = credential.filter(|c| !c.is_empty());
         Ok(match kind {
@@ -294,7 +344,7 @@ impl Provider {
         match self {
             Provider::Gowa { http, device } => {
                 let id = Self::gowa_id(http, device).await?;
-                let body = json!({"webhook_url": url, "webhook_secret": secret, "webhook_events": "message"});
+                let body = json!({"webhook_url": url, "webhook_secret": secret, "webhook_events": "message,message.ack"});
                 let (data, code) = http.call(Method::PATCH, &format!("/devices/{}/webhook", path_component(&id)), &[], Some(body), Duration::from_secs(10)).await?;
                 Self::gowa_check(&data, code)
             }
@@ -314,14 +364,14 @@ impl Provider {
         }
     }
 
-    /// Messages of every chat since `since_ms` (the polling fallback), oldest first.
-    pub async fn recent_messages(&self, since_ms: i64, me: Option<&str>) -> Result<Vec<Message>, WaError> {
+    /// Messages since `since_ms`, oldest first. GOWA fetches at most `chat_limit` chats.
+    pub async fn recent_messages(&self, since_ms: i64, me: Option<&str>, chat_limit: usize) -> Result<Vec<Message>, WaError> {
         let mut out = match self {
             Provider::Gowa { http, device } => {
-                let chats = gowa::chats(&Self::gowa_scoped(http, device, Method::GET, "/chats", &[("limit", "20".into())], None).await?);
+                let chats = gowa::chats(&Self::gowa_scoped(http, device, Method::GET, "/chats", &[("limit", chat_limit.to_string())], None).await?);
                 let mut out = Vec::new();
                 // Only the chats that moved since then (newest first from the gateway).
-                for (jid, name, _) in chats.into_iter().take(8).filter(|c| c.2 > since_ms) {
+                for (jid, name, _) in chats.into_iter().take(chat_limit).filter(|c| c.2 > since_ms) {
                     let path = format!("/chat/{}/messages", path_component(&jid));
                     let data = Self::gowa_scoped(http, device, Method::GET, &path, &[("limit", "10".into()), ("start_time", gateway::iso_utc(since_ms))], None).await?;
                     out.extend(gowa::messages(&data, me).into_iter().map(|mut m| {
@@ -342,20 +392,21 @@ impl Provider {
         Ok(out)
     }
 
-    /// The latest `limit` messages of one chat, oldest first.
-    pub async fn messages(&self, chat: &str, limit: usize, me: Option<&str>) -> Result<Vec<Message>, WaError> {
-        let mut out = match self {
+    /// The latest `limit` messages of one chat, oldest first, and its unread count when available.
+    pub async fn messages(&self, chat: &str, limit: usize, me: Option<&str>) -> Result<(Vec<Message>, Option<u32>), WaError> {
+        let (mut out, unread) = match self {
             Provider::Gowa { http, device } => {
                 let path = format!("/chat/{}/messages", path_component(chat));
-                gowa::messages(&Self::gowa_scoped(http, device, Method::GET, &path, &[("limit", limit.to_string())], None).await?, me)
+                let data = Self::gowa_scoped(http, device, Method::GET, &path, &[("limit", limit.to_string())], None).await?;
+                (gowa::messages(&data, me), gowa::unread_count(&data))
             }
             Provider::Openwa { http, session } => {
                 let q = [("chatId", openwa::chat_id(chat)), ("limit", limit.to_string()), ("inlineMedia", "false".into())];
-                openwa::messages(&Self::openwa_scoped(http, session, Method::GET, "/messages", &q, None).await?, me)
+                (openwa::messages(&Self::openwa_scoped(http, session, Method::GET, "/messages", &q, None).await?, me), None)
             }
         };
         out.sort_by_key(|m| m.date);
-        Ok(out)
+        Ok((out, unread))
     }
 
     /// Sends a text to an existing chat; the new message's id when the gateway gives it.

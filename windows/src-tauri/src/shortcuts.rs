@@ -69,6 +69,7 @@ pub const ACTIONS: &[ActionDef] = &[
     action("muteToggle", "Ctrl+Alt+S", true, true),
     action("desktopToggle", "Ctrl+Alt+D", true, true),
     action("wardrobeToggle", "Ctrl+Alt+G", true, true),
+    action("toggleGameMode", "Ctrl+Shift+G", true, true),
 ];
 
 pub fn find(id: &str) -> Option<&'static ActionDef> {
@@ -92,6 +93,7 @@ pub fn description(id: &str) -> &'static str {
         "muteToggle" => n_("Mute or unmute Mochi"),
         "desktopToggle" => n_("Send Mochi to the desktop"),
         "wardrobeToggle" => n_("Open the wardrobe"),
+        "toggleGameMode" => n_("Toggle Game Mode"),
         _ => "Coucou",
     }
 }
@@ -271,7 +273,7 @@ pub fn plan(
         .map(|def| {
             let refuse = |status, typed| Err(ActionStatus { id: def.id, status, typed, trigger: None });
             let binding = effective(def, stored);
-            let outcome = if !def.ported {
+            let outcome = if !def.ported || (def.id == "toggleGameMode" && !cfg!(windows)) {
                 refuse(Status::NotPorted, None)
             } else if !binding.enabled || binding.keys.trim().is_empty() {
                 refuse(Status::Off, None)
@@ -701,7 +703,8 @@ mod tests {
     #[test]
     fn every_mac_action_has_a_default_and_keeps_its_id() {
         let ids: Vec<_> = ACTIONS.iter().map(|a| a.id).collect();
-        assert_eq!(ids, MAC_IDS);
+        assert_eq!(&ids[..MAC_IDS.len()], MAC_IDS);
+        assert_eq!(&ids[MAC_IDS.len()..], &["toggleGameMode"]);
     }
 
     // testAllDefaultsHaveModifier
@@ -710,7 +713,11 @@ mod tests {
         for def in ACTIONS {
             let shortcut = parse(def.default_keys)
                 .unwrap_or_else(|| panic!("{} default does not parse", def.id));
-            assert!(is_altgr_like(&shortcut), "{} default is not Ctrl+Alt", def.id);
+            if def.id == "toggleGameMode" {
+                assert_eq!(def.default_keys, "Ctrl+Shift+G");
+            } else {
+                assert!(is_altgr_like(&shortcut), "{} default is not Ctrl+Alt", def.id);
+            }
         }
     }
 

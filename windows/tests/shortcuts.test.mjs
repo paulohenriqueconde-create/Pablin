@@ -22,15 +22,16 @@ const MAC_IDS = [
 // ── Defaults (testDefaultsExhaustive, testAllDefaultsHaveModifier, testNoDefaultDuplicates) ──
 
 test("every Mac action has a default, in the Mac's order, with its Mac id", () => {
-  assert.deepEqual(SHORTCUTS.map((d) => d.id), MAC_IDS);
+  assert.deepEqual(SHORTCUTS.map((d) => d.id), [...MAC_IDS, "toggleGameMode"]);
   for (const d of SHORTCUTS) assert.ok(SHORTCUT_TEXT[d.id], `${d.id} has no label`);
 });
 
-test("every default parses, is canonical and holds Ctrl+Alt", () => {
+test("every default parses and keeps its canonical modifiers", () => {
   for (const d of SHORTCUTS) {
     const c = parseKeys(d.defaultKeys);
     assert.ok(c, `${d.id} default does not parse`);
-    assert.ok(c.ctrl && c.alt && !c.meta, `${d.id} default is not Ctrl+Alt`);
+    if (d.id === "toggleGameMode") assert.equal(d.defaultKeys, "Ctrl+Shift+G");
+    else assert.ok(c.ctrl && c.alt && !c.meta, `${d.id} default is not Ctrl+Alt`);
     assert.equal(formatKeys(c), d.defaultKeys, `${d.id} default is not in canonical form`);
   }
 });
@@ -80,7 +81,7 @@ test("only the island toggle is off by default; the one not ported yet is reserv
   }
   assert.deepEqual(activeKeys({}).map(([id]) => id), [
     "openChat", "goToAlert", "jumpToTerminal", "nextPill", "prevPill", "muteToggle", "desktopToggle",
-    "wardrobeToggle",
+    "wardrobeToggle", "toggleGameMode",
   ]);
   // The Mac's ⌃⌥D, on the same letter.
   assert.equal(SHORTCUTS.find((d) => d.id === "desktopToggle").defaultKeys, "Ctrl+Alt+D");

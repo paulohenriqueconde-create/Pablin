@@ -1,0 +1,83 @@
+.mochi-css {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  color: #1a1412;
+  pointer-events: none;
+}
+
+.mochi-css--mini {
+  color: #10131a;
+}
+
+.mochi-css > .mochi-css-art {
+  position: absolute;
+  top: 0;
+  left: -7%;
+  width: 114%;
+  height: 100%;
+  overflow: visible;
+}
+
+.mochi-css-blink > :not([fill]) {
+  fill: currentColor;
+}
+
+.mochi-css-breath {
+  transform-box: view-box;
+  transform-origin: 50% 55%;
+  animation: mochi-css-breathe 2.85s ease-in-out var(--mochi-css-phase, 0s) infinite;
+}
+
+.mochi-css-gaze {
+  animation: mochi-css-look 9.3s ease-in-out var(--mochi-css-phase, 0s) infinite;
+}
+
+.mochi-css-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mochi-css-close-eyes 6.5s ease-in-out var(--mochi-css-phase, 0s) infinite;
+}
+
+.mochi-css[data-mochi-eye="closed"] .mochi-css-blink {
+  animation-name: none;
+}
+
+.mochi-css.is-playing .mochi-css-dance {
+  transform-box: view-box;
+  transform-origin: 50% 85%;
+  animation: mochi-css-dance 1.05s ease-in-out var(--mochi-css-phase, 0s) infinite;
+}
+
+.mochi-document-hidden,
+.view:not(.on),
+#views.hidden-by-upload {
+  --mochi-css-play-state: paused;
+}
+
+.mochi-css-art g:is(.mochi-css-breath, .mochi-css-gaze, .mochi-css-blink, .mochi-css-dance) {
+  animation-play-state: var(--mochi-css-play-state, running);
+}
+
+@keyframes mochi-css-breathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1px); }
+}
+
+@keyframes mochi-css-look {
+  0%, 11%, 53%, 62%, 100% { transform: translateX(0); }
+  23%, 37% { transform: translateX(12px); }
+  76%, 88% { transform: translateX(-10px); }
+}
+
+@keyframes mochi-css-close-eyes {
+  0%, 26%, 29%, 73%, 76%, 100% { transform: scaleY(1); }
+  27.2%, 74.2% { transform: scaleY(0.12); }
+}
+
+@keyframes mochi-css-dance {
+  0%, 100% { transform: translate(0, 0) rotate(-2deg); }
+  30% { transform: translate(2px, -5px) rotate(2deg); }
+  53% { transform: translate(0, 0) rotate(2deg); }
+  79% { transform: translate(-2px, -5px) rotate(-2deg); }
+}

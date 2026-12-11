@@ -2,9 +2,8 @@
 //
 // Talks to the local gateway the user runs (GOWA, which Coucou can install and start itself, or
 // OpenWA), receives new messages on a webhook bound to 127.0.0.1, falls back to polling every 20 s
-// when no webhook comes, and keeps the conversations in memory only: nothing of a message is ever
-// written to disk or to a log, and everything is forgotten when Coucou quits or the integration is
-// turned off. Runs only while the integration is on and its pill is active: otherwise there is no
+// when no webhook comes, and keeps conversations and previews in memory. Opening a preview in the
+// OS viewer writes a temporary image. Runs while the integration is on and its pill is active: otherwise there is no
 // timer, no listener and no request at all.
 //
 // The rules (inbox, filters, signatures, limits) are in model.rs and gateway.rs, the HTTP calls in
@@ -15,7 +14,10 @@
 pub mod archive;
 pub mod gateway;
 pub mod install;
+mod media;
 pub mod model;
+#[cfg(windows)]
+mod notifications;
 pub mod prefs;
 pub mod process;
 pub mod provider;
@@ -93,10 +95,16 @@ pub enum SendError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum PillEvent {
-    /// A new message reaches you: only the conversation's name, never the text.
-    Message { name: String },
-    /// Nothing unread is left: the badge goes.
-    Read,
+    /// The conversation name for Mochi and the sender and preview for the folded island.
+    Message {
+        chat: String,
+        id: String,
+        name: String,
+        sender: String,
+        text: String,
+        media: model::Media,
+    },
+    Read { chat: String, ids: Vec<String>, unread: u32 },
     /// Turned off: the pill goes back to idle.
     Reset,
 }
@@ -106,6 +114,8 @@ enum PillEvent {
 #[serde(rename_all = "camelCase")]
 pub struct IslandView {
     pub on: bool,
+    pub generation: u64,
+    pub visual_media: bool,
     pub link: LinkState,
     /// Newest first, filters applied.
     pub conversations: Vec<Conversation>,
@@ -174,7 +184,9 @@ struct Ctl {
     qr_expiry: Option<Instant>,
     me: Option<String>,
     inbox: Inbox,
+    media_cache: media::Cache,
     listener: Option<Listener>,
+    ticker: Option<tauri::async_runtime::JoinHandle<()>>,
     tick: u64,
     refreshing: bool,
     polling: bool,
@@ -208,7 +220,9 @@ static CTL: LazyLock<Mutex<Ctl>> = LazyLock::new(|| {
         qr_expiry: None,
         me: None,
         inbox: Inbox::default(),
+        media_cache: media::Cache::default(),
         listener: None,
+        ticker: None,
         tick: 0,
         refreshing: false,
         polling: false,
@@ -257,6 +271,8 @@ impl Ctl {
         let filters = self.filters();
         IslandView {
             on: self.provider.is_some(),
+            generation: self.generation,
+            visual_media: matches!(self.provider.as_deref(), Some(Provider::Gowa { .. })),
             link: self.link.clone(),
             conversations: self.inbox.visible(&filters).into_iter().cloned().collect(),
             unread: self.inbox.visible_unread(&filters),
@@ -376,12 +392,18 @@ pub fn shutdown() {
     {
         let mut c = ctl();
         c.generation += 1;
+        if let Some(ticker) = c.ticker.take() {
+            ticker.abort();
+        }
+        c.media_cache = media::Cache::default();
+        media::chat_changed();
         if let Some(l) = c.listener.take() {
             l.stop();
         }
         c.provider = None;
         c.inbox.clear();
     }
+    media::clear_exports();
     process::stop_now();
 }
 
@@ -444,6 +466,11 @@ fn begin() {
 fn stop(forget: bool) {
     let mut c = ctl();
     c.generation += 1;
+    if let Some(ticker) = c.ticker.take() {
+        ticker.abort();
+    }
+    c.media_cache = media::Cache::default();
+    media::chat_changed();
     c.refreshing = false;
     c.polling = false;
     if let Some(l) = c.listener.take() {
@@ -505,7 +532,7 @@ fn start_listener(gen: u64, port: u16, kind: Kind, secret: String) {
 }
 
 fn spawn_ticker(gen: u64) {
-    spawn(async move {
+    let ticker = tauri::async_runtime::spawn(async move {
         let mut last = Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -525,6 +552,14 @@ fn spawn_ticker(gen: u64) {
             on_tick();
         }
     });
+    let mut c = ctl();
+    if c.generation == gen {
+        if let Some(previous) = c.ticker.replace(ticker) {
+            previous.abort();
+        }
+    } else {
+        ticker.abort();
+    }
 }
 
 fn on_tick() {
@@ -541,7 +576,7 @@ fn on_tick() {
             (!(c.failures > 12 && c.tick % 6 != 0), false)
         } else {
             // Every minute: still linked? Every 20 s: new messages, unless the webhook delivers.
-            (c.tick % 12 == 0, c.tick % 4 == 0)
+            (c.tick % 12 == 0, c.tick % 4 == 0 && c.backfilled && !c.webhook_alive())
         }
     };
     if refresh_now {
@@ -737,8 +772,19 @@ fn received(gen: u64, kind: Kind, body: &[u8]) {
             c.webhook = WebhookState::Registered;
         }
         let me = c.me.clone();
-        let Some(WebhookEvent::Message(message)) = gateway::parse_webhook(kind, body, me.as_deref()) else { return };
-        ingest(&mut c, vec![message])
+        match gateway::parse_webhook(kind, body, me.as_deref()) {
+            Some(WebhookEvent::Message(message)) => ingest(&mut c, vec![message]),
+            Some(WebhookEvent::Read { chat, ids, at }) => {
+                let key = model::normalized(&chat);
+                if c.filters().ignored.contains(&key) { return }
+                c.inbox.remember_read_receipts(&key, &ids);
+                let read = c.inbox.read_through(&key, &ids);
+                if read.is_empty() { return }
+                report_read(&c, &key, read, at);
+                (None, Vec::new())
+            }
+            _ => return,
+        }
     };
     after_ingest(gen, fresh, groups);
 }
@@ -749,7 +795,7 @@ fn received(gen: u64, kind: Kind, body: &[u8]) {
 async fn backfill(provider: &Arc<Provider>, gen: u64) {
     let me = ctl().me.clone();
     let since = gateway::now_ms() - 12 * 3600 * 1000;
-    let Ok(messages) = provider.recent_messages(since, me.as_deref()).await else { return };
+    let Ok(messages) = provider.recent_messages(since, me.as_deref(), 20).await else { return };
     let groups = {
         let mut c = ctl();
         if c.generation != gen {
@@ -782,7 +828,7 @@ fn poll() {
     };
     spawn(async move {
         let started = gateway::now_ms();
-        let result = provider.recent_messages(since, me.as_deref()).await;
+        let result = provider.recent_messages(since, me.as_deref(), 8).await;
         let (fresh, groups) = {
             let mut c = ctl();
             if c.generation != gen {
@@ -797,37 +843,82 @@ fn poll() {
     });
 }
 
-/// Adds what arrived. Returns the conversation to announce (its name), and the groups to name.
-fn ingest(c: &mut Ctl, messages: Vec<Message>) -> (Option<String>, Vec<String>) {
+/// Adds what arrived. Returns the newest message to announce, and the groups to name.
+fn ingest(c: &mut Ctl, messages: Vec<Message>) -> (Option<PillEvent>, Vec<String>) {
     let filters = c.filters();
-    let mut fresh: Option<String> = None;
+    let mut fresh = Vec::new();
     let mut groups = Vec::new();
+    let mut read_open = None;
     for message in messages {
         let key = model::normalized(&message.chat);
+        let id = message.id.clone();
         let from_me = message.from_me;
+        let date = message.date;
+        let preview = (!from_me).then(|| {
+            let sender = if !message.sender_name.trim().is_empty() {
+                message.sender_name.clone()
+            } else if model::is_group(&key) && !message.sender.is_empty() {
+                model::display_number(&message.sender)
+            } else {
+                String::new()
+            };
+            (sender, message.text.clone(), message.media.clone())
+        });
         let outcome = c.inbox.add(message, &filters, None, false);
         if let Some(g) = needs_name(c, &key) {
             groups.push(g);
         }
-        if c.open_chat.as_deref() == Some(key.as_str()) {
-            // Read on screen: no unread, no Mochi. The receipt waits for a reply (or the next
-            // opening), as Settings says.
-            c.inbox.mark_read(&key);
+        if outcome == Outcome::Duplicate || outcome == Outcome::Ignored {
             continue;
         }
-        if outcome == Outcome::Notify && !from_me {
-            fresh = Some(key);
+        if from_me {
+            let read = c.inbox.conversations[&key].messages.iter()
+                .filter(|m| !m.from_me && m.date <= date).cloned().collect();
+            report_read(c, &key, read, date);
+            continue;
+        }
+        if c.inbox.take_read_receipt(&key, &id) {
+            let read = c.inbox.read_through(&key, &[id]);
+            report_read(c, &key, read, gateway::now_ms());
+            continue;
+        }
+        if c.prefs.mark_read_on_open && c.open_chat.as_deref() == Some(key.as_str()) {
+            read_open = Some(key);
+            continue;
+        }
+        if outcome == Outcome::Notify {
+            if let Some((sender, text, media)) = preview {
+                let name = c.inbox.conversations[&key].name.clone();
+                let sender = if sender.is_empty() { name.clone() } else { sender };
+                fresh.push((date, PillEvent::Message { chat: key, id, name, sender, text, media }));
+            }
         }
     }
-    let name = fresh.map(|key| c.inbox.conversations.get(&key).map(|conv| conv.name.clone()).unwrap_or_else(|| model::display_number(&key)));
-    (name, groups)
+    if let Some(chat) = read_open {
+        if let Some((chat, last)) = mark_read(c, &chat) {
+            if let Some(provider) = c.provider.clone() {
+                spawn(async move { let _ = provider.mark_read(&chat, last.as_deref()).await; });
+            }
+        }
+    }
+    let fresh = fresh.into_iter().filter(|(_, event)| {
+        matches!(event, PillEvent::Message { chat, id, .. } if c.inbox.is_unread(chat, id))
+    }).max_by_key(|(date, _)| *date).map(|(_, event)| event);
+    (fresh, groups)
 }
 
-fn after_ingest(gen: u64, fresh: Option<String>, groups: Vec<String>) {
-    if let Some(name) = fresh {
-        pill(PillEvent::Message { name });
-    }
-    if let Some(provider) = ctl().provider.clone() {
+fn after_ingest(gen: u64, fresh: Option<PillEvent>, groups: Vec<String>) {
+    let provider = {
+        let c = ctl();
+        if c.generation != gen { return }
+        if let Some(event) = fresh {
+            if matches!(&event, PillEvent::Message { chat, id, .. } if c.inbox.is_unread(chat, id)) {
+                pill(event);
+            }
+        }
+        c.provider.clone()
+    };
+    if let Some(provider) = provider {
         name_groups(provider, gen, groups);
     }
     changed();
@@ -873,43 +964,81 @@ fn mark_read(c: &mut Ctl, chat: &str) -> Option<(String, Option<String>)> {
     let conv = c.inbox.conversations.get(&key)?;
     let had_unread = conv.unread > 0;
     let last = conv.messages.iter().rev().find(|m| !m.from_me).map(|m| m.id.clone());
-    c.inbox.mark_read(&key);
-    if c.inbox.visible_unread(&c.filters()) == 0 {
-        pill(PillEvent::Read);
-    }
+    let read = c.inbox.mark_read(&key);
+    report_read(c, &key, read, gateway::now_ms());
     // Nothing new: no receipt to send.
     had_unread.then_some((key, last))
+}
+
+fn report_read(c: &Ctl, chat: &str, read: Vec<Message>, _at: i64) {
+    if read.is_empty() { return }
+    let ids: Vec<_> = read.iter().map(|message| message.id.clone()).collect();
+    let unread = c.inbox.visible_unread(&c.filters());
+    pill(PillEvent::Read { chat: chat.to_owned(), ids, unread });
+    #[cfg(windows)]
+    if APP.get().is_some() {
+        let conversation = &c.inbox.conversations[chat];
+        let name = &conversation.name;
+        if c.inbox.conversations.values().any(|other| other.id != chat && other.name.trim() == name.trim()) {
+            return;
+        }
+        let through = read.iter().map(|message| message.date).max().unwrap_or_default();
+        let next = conversation.messages.iter()
+            .filter(|message| !message.from_me && message.date >= through && !read.iter().any(|m| m.id == message.id))
+            .map(|message| message.date).min();
+        notifications::dismiss(name.clone(), conversation.is_group, read, _at, next);
+    }
 }
 
 /// A conversation opened in the card: its latest messages from the gateway, and the read receipt
 /// when Settings says so.
 fn open(chat: &str) {
-    let (provider, gen, receipt, me) = {
+    let key = model::normalized(chat);
+    let (provider, gen, receipt, me, mark_on_open, revision, chat_changes) = {
         let mut c = ctl();
         c.send_error = None;
-        c.open_chat = Some(model::normalized(chat));
+        c.open_chat = Some(key.clone());
+        media::chat_changed();
         let Some(p) = c.provider.clone() else { return };
-        let receipt = if c.prefs.mark_read_on_open { mark_read(&mut c, chat) } else { None };
-        (p, c.generation, receipt, c.me.clone())
+        let mark_on_open = c.prefs.mark_read_on_open;
+        let receipt = if mark_on_open { mark_read(&mut c, &key) } else { None };
+        let revision = c.inbox.conversations.get(&key).map(|conv| conv.unread_revision);
+        (p, c.generation, receipt, c.me.clone(), mark_on_open, revision, media::subscribe())
     };
     changed();
-    let chat = chat.to_string();
     spawn(async move {
-        if let Some((key, last)) = receipt {
+        if let Some((_, last)) = &receipt {
             let _ = provider.mark_read(&key, last.as_deref()).await;
         }
-        let Ok(history) = provider.messages(&chat, 10, me.as_deref()).await else { return };
-        {
+        let Ok((history, unread)) = provider.messages(&key, 10, me.as_deref()).await else { return };
+        let newest = history.iter().rev().find(|m| !m.from_me).map(|m| m.id.clone());
+        let newest = {
             let mut c = ctl();
             if c.generation != gen {
                 return;
             }
+            let unchanged = !chat_changes.has_changed().unwrap_or(true) &&
+                c.inbox.conversations.get(&key).map(|conv| conv.unread_revision) == revision;
             let filters = c.filters();
             for message in history {
                 c.inbox.add(message, &filters, None, true);
             }
-        }
+            if unchanged && c.prefs.mark_read_on_open == mark_on_open {
+                if mark_on_open {
+                    let read = c.inbox.mark_read(&key);
+                    report_read(&c, &key, read, gateway::now_ms());
+                    newest.filter(|id| unread.is_some_and(|count| count > 0) || receipt.as_ref().is_some_and(|(_, last)| last.as_ref() != Some(id)))
+                } else if let Some(unread) = unread {
+                    let read = c.inbox.set_unread_count(&key, unread);
+                    report_read(&c, &key, read, gateway::now_ms());
+                    None
+                } else { None }
+            } else { None }
+        };
         changed();
+        if let Some(id) = newest {
+            let _ = provider.mark_read(&key, Some(&id)).await;
+        }
     });
 }
 
@@ -917,12 +1046,46 @@ fn close(chat: &str) {
     let mut c = ctl();
     if c.open_chat.as_deref() == Some(model::normalized(chat).as_str()) {
         c.open_chat = None;
+        media::chat_changed();
     }
+}
+
+async fn visual_media(chat: &str, message_id: &str) -> Option<Arc<media::Visual>> {
+    let chat = model::normalized(chat);
+    let mut chat_changes = media::subscribe();
+    let _download = tokio::select! {
+        _ = chat_changes.changed() => return None,
+        lock = media::DOWNLOAD.lock() => lock,
+    };
+    let (provider, generation) = {
+        let mut c = ctl();
+        if c.open_chat.as_deref() != Some(chat.as_str()) || chat_changes.has_changed().ok()? {
+            return None;
+        }
+        if !c.inbox.conversations.get(&chat)?.messages.iter().any(|m| m.id == message_id && m.media.is_visual()) {
+            return None;
+        }
+        if let Some(visual) = c.media_cache.get(&chat, message_id) {
+            return Some(visual);
+        }
+        (c.provider.clone()?, c.generation)
+    };
+    let bytes = tokio::select! {
+        _ = chat_changes.changed() => return None,
+        data = provider.visual_media(&chat, message_id) => data?,
+    };
+    let visual = Arc::new(media::Visual::parse(bytes)?);
+    let mut c = ctl();
+    if c.generation != generation || c.open_chat.as_deref() != Some(chat.as_str()) || chat_changes.has_changed().ok()? {
+        return None;
+    }
+    c.media_cache.insert(chat, message_id.to_owned(), visual.clone());
+    Some(visual)
 }
 
 /// Sends a reply: only to a conversation already in the inbox, one at a time, a few a minute, and
 /// only from the user's own Enter or click in the card. True once the gateway took it.
-async fn send(chat: &str, text: &str) -> bool {
+async fn send(chat: &str, text: &str, client_message_id: Option<String>) -> bool {
     let key = model::normalized(chat);
     let (provider, gen, body, me) = {
         let mut c = ctl();
@@ -964,14 +1127,14 @@ async fn send(chat: &str, text: &str) -> bool {
                 let id = id.unwrap_or_else(|| format!("coucou-{}-{}", gateway::now_ms(), c.inbox.conversations.len()));
                 let mut mine = Message::new(&id, &key, me.as_deref().unwrap_or(""), &body, gateway::now_ms());
                 mine.from_me = true;
+                mine.client_message_id = client_message_id.filter(|id| id.len() <= 64);
                 mine.chat_name = c.inbox.conversations.get(&key).map(|conv| conv.name.clone());
                 let filters = c.filters();
                 c.inbox.add(mine, &filters, None, false);
                 // Replying reads the conversation, whatever the setting.
-                let last = c.inbox.conversations.get(&key).and_then(|conv| conv.messages.iter().rev().find(|m| !m.from_me)).map(|m| m.id.clone());
-                if c.inbox.visible_unread(&filters) == 0 {
-                    pill(PillEvent::Read);
-                }
+                let read = c.inbox.mark_read(&key);
+                let last = read.last().map(|m| m.id.clone());
+                report_read(&c, &key, read, gateway::now_ms());
                 Some(last)
             }
             Err(err) => {
@@ -988,7 +1151,7 @@ async fn send(chat: &str, text: &str) -> bool {
     changed();
     match receipt {
         Some(last) => {
-            let _ = provider.mark_read(&key, last.as_deref()).await;
+            spawn(async move { let _ = provider.mark_read(&key, last.as_deref()).await; });
             true
         }
         None => false,
@@ -1126,6 +1289,25 @@ pub fn whatsapp_close(window: WebviewWindow, chat: String) -> Result<(), String>
     Ok(())
 }
 
+#[tauri::command]
+pub async fn whatsapp_media(window: WebviewWindow, chat: String, message_id: String) -> Result<tauri::ipc::Response, String> {
+    only(&window, crate::island::WINDOW_LABEL)?;
+    let data = visual_media(&chat, &message_id).await.map(|visual| visual.response()).unwrap_or_default();
+    Ok(tauri::ipc::Response::new(data))
+}
+
+#[tauri::command]
+pub async fn whatsapp_open_media(window: WebviewWindow, chat: String, message_id: String) -> Result<bool, String> {
+    only(&window, crate::island::WINDOW_LABEL)?;
+    #[cfg(windows)]
+    if let Some(visual) = visual_media(&chat, &message_id).await {
+        return Ok(tauri::async_runtime::spawn_blocking(move || media::open_external(&visual)).await.unwrap_or(false));
+    }
+    #[cfg(not(windows))]
+    let _ = (chat, message_id);
+    Ok(false)
+}
+
 /// The card's ↗: WhatsApp at the conversation open in the card (`open_in_whatsapp`). True when it
 /// went to WhatsApp Desktop rather than WhatsApp Web.
 #[tauri::command]
@@ -1137,9 +1319,9 @@ pub fn whatsapp_open_app(window: WebviewWindow) -> Result<bool, String> {
 
 /// Enter or the send button in the island's card: the only way a message leaves Coucou.
 #[tauri::command]
-pub async fn whatsapp_send(window: WebviewWindow, chat: String, text: String) -> Result<bool, String> {
+pub async fn whatsapp_send(window: WebviewWindow, chat: String, text: String, client_message_id: Option<String>) -> Result<bool, String> {
     only(&window, crate::island::WINDOW_LABEL)?;
-    Ok(send(&chat, &text).await)
+    Ok(send(&chat, &text, client_message_id).await)
 }
 
 #[tauri::command]
@@ -1265,7 +1447,9 @@ mod tests {
             qr_expiry: None,
             me: None,
             inbox: Inbox::default(),
+            media_cache: media::Cache::default(),
             listener: None,
+            ticker: None,
             tick: 0,
             refreshing: false,
             polling: false,
@@ -1284,12 +1468,19 @@ mod tests {
     }
 
     #[test]
-    fn what_arrives_is_announced_by_name_only_and_never_in_the_open_chat() {
+    fn only_alertable_messages_supply_a_preview() {
         let mut c = fresh_ctl();
-        let mut m = msg("1", "33612345678@s.whatsapp.net", "secret text");
+        let mut m = msg("1", "33612345678@s.whatsapp.net", "new message");
         m.sender_name = "Marie".into();
         let (fresh, groups) = ingest(&mut c, vec![m]);
-        assert_eq!(fresh.as_deref(), Some("Marie"));
+        assert_eq!(fresh, Some(PillEvent::Message {
+            chat: "33612345678@s.whatsapp.net".into(),
+            id: "1".into(),
+            name: "Marie".into(),
+            sender: "Marie".into(),
+            text: "new message".into(),
+            media: model::Media::None,
+        }));
         assert!(groups.is_empty());
         // Open on screen: seen, not unread, not announced.
         c.open_chat = Some("33612345678@s.whatsapp.net".into());
@@ -1299,7 +1490,8 @@ mod tests {
         assert_eq!(c.inbox.conversations["33612345678@s.whatsapp.net"].messages.len(), 2);
         c.open_chat = None;
         let (fresh, _) = ingest(&mut c, vec![msg("2b", "33612345678@s.whatsapp.net", "and again")]);
-        assert_eq!(fresh.as_deref(), Some("Marie"), "the person still names the chat");
+        assert!(matches!(fresh, Some(PillEvent::Message { sender, .. }) if sender == "Marie"),
+            "the person still names the chat");
         // A muted group without a mention stays quiet, but is asked its name once.
         let (fresh, groups) = ingest(&mut c, vec![msg("3", "120363@g.us", "hi all")]);
         assert_eq!(fresh, None);

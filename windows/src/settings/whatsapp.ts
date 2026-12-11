@@ -3,7 +3,7 @@
 // releases on that click only; the QR to link WhatsApp shows right here. The gateway's address and
 // credential go to the credential store through Rust, which never hands the credential back.
 
-import { Bridge, onEvent } from "../core/bridge";
+import { Bridge } from "../core/bridge";
 import {
   DEFAULT_PORT, DEFAULT_URLS, WHATSAPP_GREEN, installError, installStepLabel, isInstalling, linkColor, linkLabel,
   showsLinkState, testResultLabel, webhookLine, type WaSettingsView,
@@ -25,7 +25,7 @@ export interface WhatsAppSettingsHost {
 
 const hintStyle = (color: string) => `color:${color}`;
 
-export function whatsappSection(host: WhatsAppSettingsHost): HTMLElement {
+export function whatsappSection(host: WhatsAppSettingsHost) {
   let view: WaSettingsView | null = null;
   let showAdvanced = false;
   /** The advanced fields are filled from Rust once, then left to the user while they type. */
@@ -291,7 +291,7 @@ export function whatsappSection(host: WhatsAppSettingsHost): HTMLElement {
     h("div", { class: "subhead", text: t("Ignored chats") }),
     ignoredList,
     h("div", { class: "row" }, ignoreInput, addBtn),
-    h("div", { class: "hint", text: t("Coucou only talks to the gateway on this computer. Messages stay in memory, are never logged or saved, and are forgotten when Coucou quits. No photo or media is ever downloaded.") }),
+    h("div", { class: "hint", text: t("Coucou keeps messages in memory. GOWA fetches pictures and stickers on demand in the open chat and may keep them on disk. Opening them in the Windows viewer creates a temporary file.") }),
     h("div", { class: "row" }, advancedBtn),
     advanced,
   );
@@ -313,16 +313,5 @@ export function whatsappSection(host: WhatsAppSettingsHost): HTMLElement {
     draw();
   };
   void Bridge.whatsappSettings().then(apply);
-  let off: (() => void) | null = null;
-  void onEvent<WaSettingsView>("whatsapp-settings", (v) => {
-    // A section drawn again (another page, a language change) leaves this one behind.
-    if (!section.isConnected && view) {
-      off?.();
-      return;
-    }
-    apply(v);
-  }).then((unlisten) => {
-    off = unlisten;
-  });
-  return section;
+  return { section, apply };
 }

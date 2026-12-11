@@ -158,6 +158,7 @@ export function buildLaunch(actions: ViewActions): ViewHost {
         body.classList.remove("choosing");
       }
       sync();
+      actions.holdOpen(input.value.trim().length > 0);
       input.focus();
     },
   };

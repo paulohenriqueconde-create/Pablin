@@ -18,6 +18,7 @@ export interface SpotifyHost {
 export function registerSpotifyHandlers(island: SpotifyHost) {
   void onEvent<SpotifyState>("spotify", (s) => applySpotify(island, s));
   void onEvent<{ artUrl: string; dataUrl: string }>("spotify-artwork", (art) => {
+    if (Spotify.artwork?.artUrl === art.artUrl) return;
     Spotify.artwork = art;
     State.notify();
   });
@@ -52,7 +53,8 @@ export function syncPillName() {
 let shown = false;
 
 function refreshWhenShown() {
-  const now = State.mode === "expanded" && State.view === "overview" && State.focusTask?.id === SPOTIFY_ID;
-  if (now && !shown) void Bridge.spotifyRefresh();
+  const now = State.mode === "expanded" && State.view === "overview" &&
+    State.focusTask?.id === SPOTIFY_ID && !State.visibleOverviewPanel;
+  if (now && !shown) void Bridge.spotifyRefresh(Spotify.artwork?.artUrl ?? null);
   shown = now;
 }

@@ -9,6 +9,11 @@ export const SPOTIFY_ID = "integration_spotify";
 /** SpotifyController.green. */
 export const SPOTIFY_GREEN = "#1DB954";
 
+export interface CompactMedia {
+  title: string;
+  artist: string;
+}
+
 export interface SpotifyTrack {
   /** spotify:track:…, spotify:episode:…, spotify:ad:… */
   id: string;
@@ -40,6 +45,74 @@ export const IDLE_SPOTIFY: SpotifyState = {
   running: false, installed: false, track: null, playing: false,
   position: 0, positionAt: 0, shuffle: false, repeat: false, volume: 50,
 };
+
+/** The Windows mixer returns the selected target's actual level and mute state. */
+export interface SpotifyVolume {
+  level: number;
+  muted: boolean;
+  system: boolean;
+}
+
+export interface SpotifyVolumeChange {
+  level?: number;
+  toggleMute?: boolean;
+}
+
+export interface SpotifyImage {
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+interface SpotifyCatalogItem {
+  id: string;
+  uri: string;
+  name: string;
+}
+
+export type SpotifyArtistRef = SpotifyCatalogItem;
+
+export interface SpotifyAlbum extends SpotifyCatalogItem {
+  artists: SpotifyArtistRef[];
+  images: SpotifyImage[];
+  release_date: string;
+}
+
+export interface SpotifyArtist extends SpotifyArtistRef {
+  images: SpotifyImage[];
+  genres: string[];
+}
+
+export interface SpotifySearchTrack extends SpotifyCatalogItem {
+  artists: SpotifyArtistRef[];
+  album_uri: string;
+  album: SpotifyAlbum;
+}
+
+export interface SpotifySearchResults {
+  tracks: SpotifySearchTrack[];
+  albums: SpotifyAlbum[];
+  artists: SpotifyArtist[];
+}
+
+export interface SpotifyAlbumDetail {
+  album: SpotifyAlbum;
+  tracks: SpotifySearchTrack[];
+}
+
+export interface SpotifyArtistOverview {
+  artist: SpotifyArtist;
+  top_tracks: SpotifySearchTrack[];
+  albums: SpotifyAlbum[];
+  top_tracks_unavailable: boolean;
+}
+
+export interface SpotifyAuthStatus {
+  connected: boolean;
+  pending: boolean;
+  clientId: string | null;
+  error?: string | null;
+}
 
 /** The page's copy of the player, and the cover of the track that has one. */
 export const Spotify = {

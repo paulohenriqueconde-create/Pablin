@@ -25,12 +25,18 @@ pub const STRIP_H: f64 = 6.0;
 pub const WINDOW_LABEL: &str = "island";
 
 /// Around the window, how far the cursor is still worth telling the page
-/// about (Mochi's eyes follow it), in logical px. Past it the page hears once
+/// about for hover and drag interaction, in logical px. Past it the page hears once
 /// that the cursor left, then nothing until it comes back: a cursor working in
 /// another app costs neither messages nor island frames.
 const NEAR_ZONE: f64 = 420.0;
 /// The poll's period while the cursor is far from the island, in ms.
 const FAR_PERIOD_MS: u64 = 50;
+#[cfg(windows)]
+const CLOSED_RADIUS: f64 = 10.0;
+
+pub fn clamp_vertical_offset(offset: i32) -> i32 {
+    offset.clamp(0, 120)
+}
 
 /// Whether a cursor at window-logical (x, y) is near a window of `size`.
 fn is_near(x: f64, y: f64, size: (f64, f64)) -> bool {
@@ -65,6 +71,7 @@ pub struct IslandRect {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    pub pill_radius: Option<f64>,
 }
 
 /// Wakes / parks the cursor poll thread so a hidden island costs literally nothing.
@@ -72,6 +79,14 @@ pub struct PollGate {
     active: Mutex<bool>,
     cv: Condvar,
     pub collapsed: AtomicBool,
+    game_mode: AtomicBool,
+    #[cfg(windows)]
+    hover_suspended: AtomicBool,
+    activating: AtomicBool,
+    #[cfg(windows)]
+    region_queued: AtomicBool,
+    #[cfg(windows)]
+    region: platform::PillRegionCache,
     /// The window's logical size while collapsed: the closed island the page
     /// draws, or the wake strip.
     pub collapsed_size: Mutex<(f64, f64)>,
@@ -86,19 +101,61 @@ impl PollGate {
             active: Mutex::new(false),
             cv: Condvar::new(),
             collapsed: AtomicBool::new(true),
+            game_mode: AtomicBool::new(false),
+            #[cfg(windows)]
+            hover_suspended: AtomicBool::new(false),
+            activating: AtomicBool::new(false),
+            #[cfg(windows)]
+            region_queued: AtomicBool::new(false),
+            #[cfg(windows)]
+            region: platform::PillRegionCache::default(),
             collapsed_size: Mutex::new((STRIP_W, STRIP_H)),
             rect: Mutex::new(IslandRect::default()),
             ignoring: AtomicBool::new(false),
         }
     }
 
-    pub fn set_rect(&self, rect: IslandRect) {
-        *self.rect.lock().unwrap() = rect;
-    }
-
     /// Forces the next poll tick to re-apply the flag (after a window resize).
     pub fn forget_ignore_state(&self) {
         self.ignoring.store(false, Ordering::Relaxed);
+    }
+
+    #[cfg(windows)]
+    pub fn set_game_mode(&self, enabled: bool) {
+        let _lock = self.active.lock().unwrap();
+        self.game_mode.store(enabled, Ordering::Release);
+        self.cv.notify_all();
+    }
+
+    pub fn game_blocks_input(&self) -> bool {
+        self.game_mode.load(Ordering::Acquire) && self.collapsed.load(Ordering::Relaxed)
+    }
+
+    #[cfg(windows)]
+    pub fn suspend_hover(&self, suspended: bool) {
+        let _guard = self.active.lock().unwrap();
+        self.hover_suspended.store(suspended, Ordering::Release);
+        self.cv.notify_all();
+    }
+
+    #[cfg(windows)]
+    fn hover_suspended(&self) -> bool {
+        self.hover_suspended.load(Ordering::Acquire) || self.game_blocks_input()
+    }
+
+    pub fn set_activating(&self, on: bool) {
+        self.activating.store(on, Ordering::Release);
+    }
+
+    #[cfg(windows)]
+    pub fn window_input(&self) -> (bool, bool) {
+        let collapsed = self.collapsed.load(Ordering::Acquire);
+        let ignore = if collapsed {
+            self.game_mode.load(Ordering::Acquire)
+        } else {
+            self.ignoring.load(Ordering::Acquire)
+        };
+        (ignore, !collapsed && self.activating.load(Ordering::Acquire))
     }
 
     pub fn set_active(&self, on: bool) {
@@ -114,14 +171,19 @@ impl PollGate {
         }
     }
 
-    /// Waits until the gate opens or `timeout` passes; true when it is open.
-    pub(crate) fn wait_active_for(&self, timeout: Duration) -> bool {
+    /// Wait for either an open island or a folded island that needs a hover check.
+    #[cfg(windows)]
+    fn wait_for_hover_check(&self) -> Option<bool> {
         let guard = self.active.lock().unwrap();
         if *guard {
-            return true;
+            return Some(true);
         }
-        let (guard, _) = self.cv.wait_timeout(guard, timeout).unwrap();
-        *guard
+        if self.hover_suspended() {
+            drop(self.cv.wait_while(guard, |active| !*active && self.hover_suspended()).unwrap());
+            return None;
+        }
+        let (guard, _) = self.cv.wait_timeout(guard, Duration::from_millis(250)).unwrap();
+        Some(*guard)
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -425,7 +487,7 @@ fn top_inset_from(monitor_y: i32, work_y: i32) -> i32 {
     if (0..200).contains(&inset) { inset } else { 0 }
 }
 
-pub fn apply_geometry(app: &AppHandle, pref: &str, collapsed: Option<(f64, f64)>) {
+pub fn apply_geometry(app: &AppHandle, pref: &str, offset: i32, collapsed: Option<(f64, f64)>) {
     let Some(win) = window(app) else { return };
     let Some(m) = target_monitor(app, pref) else { return };
 
@@ -437,7 +499,14 @@ pub fn apply_geometry(app: &AppHandle, pref: &str, collapsed: Option<(f64, f64)>
     let pw = (lw * scale).round().max(1.0) as u32;
     let ph = (lh * scale).round().max(1.0) as u32;
     let x = mp.x + (ms.width as i32 - pw as i32) / 2;
-    let y = mp.y + top_inset(&m);
+    // The invisible wake strip stays at the screen edge. The visible island
+    // keeps its anchor as it opens so the pointer is still over it.
+    let offset = if cfg!(windows) && collapsed.is_none_or(|(_, height)| height > STRIP_H) {
+        (f64::from(clamp_vertical_offset(offset)) * scale).round() as i32
+    } else {
+        0
+    };
+    let y = mp.y + top_inset(&m) + offset;
 
     // GTK never sizes a non-resizable window below its natural size (200 px
     // here), so on Linux the 6 px wake strip would stay a 200 px block. tao
@@ -489,10 +558,10 @@ fn current_screen_key(app: &AppHandle) -> Option<(i32, i32, u32, u32, u64)> {
 }
 
 /// Emits `cursor` (window-logical coordinates) at ~60 Hz while the island is
-/// visible. Parked on a condvar the rest of the time.
+/// visible. The folded Windows wake strip still needs a low-frequency hit test
+/// because its empty window region lets input through to the app underneath.
 pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
     std::thread::spawn(move || {
-        let mut was_down = false;
         // Remembered across wakes so a display change while hidden is noticed the
         // moment the island comes back.
         let mut last_screen: Option<(i32, i32, u32, u32, u64)> = None;
@@ -504,15 +573,31 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
             // Parked. Folded on Windows, a glance at the cursor four times a
             // second: on the closed island, it is told to wake up, whether or
             // not the webview delivers the pointer to such a small window.
-            loop {
-                if gate.wait_active_for(Duration::from_millis(250)) {
-                    break;
-                }
-                if platform::CURSOR_POLL && gate.collapsed.load(Ordering::Relaxed) {
-                    wake_if_hovered(&app, &gate);
+            #[cfg(windows)]
+            {
+                let mut was_hovered = false;
+                loop {
+                    match gate.wait_for_hover_check() {
+                        Some(true) => break,
+                        Some(false) => {}
+                        None => {
+                            was_hovered = false;
+                            continue;
+                        }
+                    }
+                    let hovered = folded_window_under_pointer(&app, &gate);
+                    if hovered && !was_hovered {
+                        if let Some(win) = window(&app) {
+                            let _ = win.emit("closed-hover", ());
+                        }
+                    }
+                    was_hovered = hovered;
                 }
             }
-            let mut last = (f64::MIN, f64::MIN);
+            #[cfg(not(windows))]
+            gate.wait_until_active();
+            let mut was_down = left_button_down();
+            let mut last_input = None;
             let mut ticks: u32 = 0;
             // The cursor was far at the last tick, and the page has been told.
             let mut far = false;
@@ -527,7 +612,8 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                 // nobody can reach. Checked about twice a second — the cursor poll
                 // is already running, so this costs one monitor query.
                 ticks = ticks.wrapping_add(1);
-                if ticks % screen_every == 0 {
+                let check_geometry = ticks % screen_every == 0;
+                if check_geometry {
                     let now = current_screen_key(&app);
                     if now.is_some() && now != last_screen {
                         let first = last_screen.is_none();
@@ -539,25 +625,26 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                     }
                 }
 
+                let Some((cx, cy)) = cursor_physical() else { continue };
+                let down = left_button_down();
+                let r = *gate.rect.lock().unwrap();
+                let input = (cx, cy, down, (r.x, r.y, r.w, r.h, r.pill_radius));
+                if !check_geometry && last_input == Some((input, gate.ignoring.load(Ordering::Acquire))) {
+                    continue;
+                }
                 let Some(win) = window(&app) else { continue };
                 let Ok(origin) = win.outer_position() else { continue };
                 let scale = win.scale_factor().unwrap_or(1.0);
-                let Some((cx, cy)) = cursor_physical() else { continue };
                 let x = (cx - origin.x as f64) / scale;
                 let y = (cy - origin.y as f64) / scale;
                 let size = match win.inner_size() {
                     Ok(s) => (s.width as f64 / scale, s.height as f64 / scale),
                     Err(_) => (PANEL_W, PANEL_H),
                 };
-                if (x - last.0).abs() < 1.0 && (y - last.1).abs() < 1.0 {
-                    continue;
-                }
-                last = (x, y);
 
                 // Click-through: the window only takes the mouse over the island
                 // shape. A small entry margin means the flag is already off by the
                 // time a moving cursor reaches a button.
-                let r = *gate.rect.lock().unwrap();
                 let on_island = r.w > 0.0
                     && x >= r.x - HIT_MARGIN
                     && x <= r.x + r.w + HIT_MARGIN
@@ -573,20 +660,30 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                 // the mouse, which also makes the drop zone as forgiving as the Mac's.
                 // A press may be the start of a drag: make sure the drop target is
                 // ours before the file arrives.
-                let down = left_button_down();
                 if down && !was_down {
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || platform::unblock_webview_drops(&handle));
+                    #[cfg(windows)]
+                    if r.pill_radius.is_none()
+                        && r.w > 0.0
+                        && !on_island
+                        && app.state::<crate::Shared>().settings.lock().is_ok_and(|settings| {
+                            settings.auto_close_interval.round() <= 0.0
+                        })
+                    {
+                        let _ = win.emit("island-outside-click", ());
+                    }
                 }
                 was_down = down;
 
-                let dragging = down
+                let dragging = r.pill_radius.is_none() && down
                     && x >= 0.0
                     && x <= size.0
                     && y >= 0.0
                     && y <= size.1;
 
-                let accept = on_island || dragging;
+                // The native region already does the hit-test for a compact pill.
+                let accept = r.pill_radius.is_some() || on_island || dragging;
                 if gate.ignoring.load(Ordering::Relaxed) == accept {
                     // Under the gate's lock, and only while it is open: a tick
                     // still running as the island folds must not make the
@@ -596,9 +693,14 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                     if !*active {
                         break;
                     }
-                    gate.ignoring.store(!accept, Ordering::Relaxed);
+                    // A compact region may have been installed since this tick read the rect.
+                    if !accept && gate.rect.lock().unwrap().pill_radius.is_some() {
+                        continue;
+                    }
+                    gate.ignoring.store(!accept, Ordering::Release);
                     platform::set_click_through(&win, !accept);
                 }
+                last_input = Some((input, !accept));
 
                 // Far from the island: the page hears it once, then nothing.
                 let near = dragging || is_near(x, y, size);
@@ -612,18 +714,83 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
     });
 }
 
-/// The cursor is on the folded window: it takes the mouse, and the page hears
-/// `closed-hover` (it opens the compact island).
-fn wake_if_hovered(app: &AppHandle, gate: &PollGate) {
-    let Some(win) = window(app) else { return };
-    let (Ok(origin), Ok(size), Some((cx, cy))) = (win.outer_position(), win.inner_size(), cursor_physical()) else { return };
-    let x = cx - origin.x as f64;
-    let y = cy - origin.y as f64;
-    if x >= 0.0 && y >= 0.0 && x <= size.width as f64 && y <= size.height as f64 + 2.0 {
-        gate.ignoring.store(false, Ordering::Relaxed);
-        platform::set_click_through(&win, false);
-        let _ = win.emit("closed-hover", ());
+/// The poll backs up WebView2's mouse events over the tiny folded window.
+#[cfg(windows)]
+fn folded_window_under_pointer(app: &AppHandle, gate: &PollGate) -> bool {
+    if gate.hover_suspended() || !gate.collapsed.load(Ordering::Relaxed) {
+        return false;
     }
+    let Some(win) = window(app) else { return false };
+    let Some((cx, cy)) = cursor_physical() else { return false };
+    let (w, h) = *gate.collapsed_size.lock().unwrap();
+    if h > STRIP_H {
+        platform::island_under_pointer(&win, cx, cy)
+    } else {
+        // The invisible strip still wakes on hover, while its empty region
+        // lets a click go through to the application underneath.
+        let (Ok(origin), Ok(size)) = (win.outer_position(), win.inner_size()) else { return false };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let x = cx - f64::from(origin.x) - (f64::from(size.width) - w * scale) / 2.0;
+        let y = cy - f64::from(origin.y);
+        x >= 0.0 && x < w * scale && y >= 0.0 && y < h * scale
+    }
+}
+
+pub fn update_hit_rect(app: &AppHandle, gate: &PollGate, rect: IslandRect) {
+    let old = std::mem::replace(&mut *gate.rect.lock().unwrap(), rect);
+    if !platform::CURSOR_POLL {
+        refresh_click_through(app, gate);
+    }
+    #[cfg(windows)]
+    {
+        let collapsed = gate.collapsed.load(Ordering::Relaxed);
+        let visible = !collapsed || gate.collapsed_size.lock().unwrap().1 > STRIP_H;
+        if visible && (old.pill_radius.is_some() || rect.pill_radius.is_some()) {
+            refresh_pill_region(app, gate);
+            if !collapsed && old.pill_radius.is_none() {
+                set_ignore_cursor(app, false);
+                gate.forget_ignore_state();
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = old;
+}
+
+#[cfg(windows)]
+pub fn refresh_pill_region(app: &AppHandle, gate: &PollGate) {
+    if gate.region_queued.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    if app.run_on_main_thread(move || {
+        let Some(shared) = handle.try_state::<crate::Shared>() else { return };
+        let gate = &shared.gate;
+        gate.region_queued.store(false, Ordering::Release);
+        apply_pill_region(&handle, gate);
+    }).is_err() {
+        gate.region_queued.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+fn apply_pill_region(app: &AppHandle, gate: &PollGate) {
+    let Some(win) = window(app) else { return };
+    let r = *gate.rect.lock().unwrap();
+    let pill = if gate.collapsed.load(Ordering::Relaxed) {
+        let (w, h) = *gate.collapsed_size.lock().unwrap();
+        Some(if h <= STRIP_H {
+            (0.0, 0.0, 0.0)
+        } else if let Some(radius) = r.pill_radius {
+            // The clock can resize the folded window before the CSS spring settles.
+            (r.w.min(w), r.h.min(h), radius)
+        } else {
+            (w, h, CLOSED_RADIUS)
+        })
+    } else {
+        r.pill_radius.map(|radius| (r.w, r.h, radius))
+    };
+    platform::set_island_pill_region(&win, pill, &gate.region);
 }
 
 /// Re-applies click-through after the window or the island changed shape.
@@ -633,6 +800,8 @@ fn wake_if_hovered(app: &AppHandle, gate: &PollGate) {
 /// the island itself, or to the whole wake strip while collapsed.
 pub fn refresh_click_through(app: &AppHandle, gate: &PollGate) {
     if platform::CURSOR_POLL {
+        #[cfg(windows)]
+        refresh_pill_region(app, gate);
         set_ignore_cursor(app, false);
         gate.forget_ignore_state();
         return;
@@ -661,6 +830,9 @@ pub fn refresh_click_through(app: &AppHandle, gate: &PollGate) {
 }
 
 pub fn set_ignore_cursor(app: &AppHandle, ignore: bool) {
+    if let Some(shared) = app.try_state::<crate::Shared>() {
+        shared.gate.ignoring.store(ignore, Ordering::Release);
+    }
     if let Some(win) = window(app) {
         platform::set_click_through(&win, ignore);
     }

@@ -21,7 +21,8 @@ tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["net", "io-util", "sync", "time", "rt", "macros", "process"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "json", "rustls-tls"] }
+base64 = "0.22"
 # Phone link (phone_link/): a TLS server for the Android app, off unless the user
 # turns it on. Every crate here is justified in docs/ANDROID_LINK.md.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -65,14 +66,23 @@ keyring = { version = "3", features = ["windows-native"] }
 webview2-com = "0.39"
 wv2_core = { package = "windows-core", version = "0.62" }
 windows = { version = "0.61", features = [
+  "Devices_Bluetooth",
+  "Devices_Enumeration",
+  "Devices_Radios",
+  "ApplicationModel",
+  "Win32_Devices_Display",
+  "UI_Notifications_Management",
   # The Spotify pill: the system media controls Spotify publishes to.
   "Foundation",
   "Media",
   "Media_Control",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   # The Spotify pill's volume: Spotify's session in the Windows mixer.
   "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_NetworkManagement_WiFi",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
@@ -81,18 +91,28 @@ windows = { version = "0.61", features = [
   "Win32_System_Com",
   # "Open terminal": the relay's process tree leads to the session's window.
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Diagnostics_Etw",
+  "Win32_System_Memory",
+  "Win32_System_Performance",
   "Win32_System_Ole",
   "Win32_System_Pipes",
+  "Win32_System_Power",
   "Win32_System_Registry",
+  "Win32_System_Rpc",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_System_Time",
+  "Win32_System_Wmi",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Accessibility",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
   # Flow dictation's keyboard hook.
   "Win32_System_LibraryLoader",
 ] }
+windows-collections = "0.2"
+windows-future = "0.2"
 # The clipboard for Flow dictation, kept out of the clipboard history. MIT/Apache-2.0.
 arboard = { version = "3.6", default-features = false }
 

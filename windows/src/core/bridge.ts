@@ -7,9 +7,25 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Settings } from "./state";
 import type { RecapHistory, RecapPrefs } from "../recap/summary";
-import type { SpotifyState } from "./spotify";
+import type {
+  CompactMedia,
+  SpotifyAlbumDetail,
+  SpotifyArtistOverview,
+  SpotifyAuthStatus,
+  SpotifySearchResults,
+  SpotifyState,
+  SpotifyVolume,
+  SpotifyVolumeChange,
+} from "./spotify";
 import type { UpdateStatus } from "./update";
 import type { WaIslandView, WaSettingsView, WaTestResult } from "./whatsapp";
+import type { LauncherKind, LauncherPreferences, LauncherShortcut } from "./launcher";
+import type { SystemControls, SystemVolume, WindowsSettingsUri } from "./system-controls";
+import type { PulsoCredentialKind, PulsoDetail, PulsoDevice } from "./pulso";
+import type { OpensCall, OpensCallAction, OpensCredentialKind, OpensState } from "./opens";
+import type { PontoAccount, PontoReceipt, PontoStatus } from "./ponto";
+import type { GameModeSnapshot } from "./gamemode";
+import type { DiscordRpcStatus, DiscordSnapshot, DiscordStatus, DiscordVoiceAction, DiscordVoiceState } from "./discord";
 
 export const IS_TAURI =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -226,8 +242,8 @@ export const Bridge = {
    * Pushes the island shape in window coordinates. Rust flips click-through from
    * its own cursor poll, so the flag is never a frame behind a click.
    */
-  setIslandRect: (x: number, y: number, width: number, height: number) =>
-    call<void>("set_island_rect", { x, y, width, height }),
+  setIslandRect: (x: number, y: number, width: number, height: number, pillRadius: number | null) =>
+    call<void>("set_island_rect", { x, y, width, height, pillRadius }),
 
   /** Give the window keyboard focus (chat field) and take it away again. */
   focusWindow: (focused: boolean) => call<void>("focus_window", { focused }),
@@ -288,7 +304,48 @@ export const Bridge = {
 
   quit: () => call<void>("quit_app"),
 
-  openSettingsWindow: () => call<void>("open_settings_window"),
+  openSettingsWindow: (page: string | null = null) => call<void>("open_settings_window", { page }),
+  launcherDefaults: () => callOrThrow<LauncherShortcut[]>("launcher_defaults"),
+  launcherPick: (kind: LauncherKind) => call<string | null>("launcher_pick", { kind }),
+  launcherSave: (launcher: LauncherPreferences) => callOrThrow<void>("launcher_save", { launcher }),
+  launcherOpen: (id: string) => callOrThrow<void>("launcher_open", { id }),
+  pulsoSearch: (query: string) => callOrThrow<PulsoDevice[]>("search_pulso_devices", { query }),
+  pulsoDetail: (id: number) => callOrThrow<PulsoDetail>("get_pulso_device_detail", { id }),
+  pulsoCredentialKind: () => callOrThrow<PulsoCredentialKind | null>("pulso_credential_kind"),
+  pulsoSetCredential: (kind: PulsoCredentialKind, value: string, username?: string) =>
+    callOrThrow<void>("pulso_set_credential", { kind, value, username }),
+  pulsoClearCredential: () => callOrThrow<void>("pulso_clear_credential"),
+  pulsoTest: () => callOrThrow<void>("pulso_test_connection"),
+  opensCredentialKind: () => callOrThrow<OpensCredentialKind | null>("opens_credential_kind"),
+  opensSetCredential: (kind: OpensCredentialKind, value: string, email?: string) =>
+    callOrThrow<void>("opens_set_credential", { kind, value, email }),
+  opensClearCredential: () => callOrThrow<void>("opens_clear_credential"),
+  opensTest: () => callOrThrow<void>("opens_test_connection"),
+  opensGetState: () => callOrThrow<OpensState>("opens_get_state"),
+  opensSetPause: (pauseName: string, alreadyPaused: boolean) =>
+    callOrThrow<void>("opens_set_pause", { pauseName, alreadyPaused }),
+  opensUnpause: () => callOrThrow<void>("opens_unpause"),
+  opensDial: (to: string, fromOverride?: string) =>
+    callOrThrow<string | null>("opens_dial", { to, fromOverride }),
+  opensCallState: () => call<OpensCall>("opens_call_state"),
+  opensCallAction: (action: OpensCallAction, callId?: string) =>
+    callOrThrow<void>("opens_call_action", { action, callId }),
+  opensAllowNotifications: () => callOrThrow<void>("opens_allow_notifications"),
+  pontoAccount: () => callOrThrow<PontoAccount | null>("ponto_account"),
+  pontoLogin: (email: string, password: string) => callOrThrow<PontoAccount>("ponto_login", { email, password }),
+  pontoDisconnect: () => callOrThrow<void>("ponto_disconnect"),
+  pontoGetStatus: () => callOrThrow<PontoStatus>("ponto_get_status"),
+  pontoRegister: (latitude: number, longitude: number, photoBase64?: string) =>
+    callOrThrow<PontoReceipt>("ponto_register", { latitude, longitude, photoBase64 }),
+  gameModeState: () => call<GameModeSnapshot>("game_mode_state"),
+  gameModeSetEnabled: (enabled: boolean) => callOrThrow<GameModeSnapshot>("game_mode_set_enabled", { enabled }),
+  getSystemControls: () => call<SystemControls>("get_system_controls"),
+  getScreenBrightness: () => call<number>("get_screen_brightness"),
+  toggleBluetooth: () => call<boolean>("toggle_bluetooth"),
+  toggleWifi: () => call<boolean>("toggle_wifi"),
+  setSystemVolume: (change: Partial<SystemVolume>) => call<boolean>("set_system_volume", change),
+  setScreenBrightness: (level: number) => call<boolean>("set_screen_brightness", { level }),
+  openWindowsSettingsUri: (uri: WindowsSettingsUri) => call<boolean>("open_windows_settings_uri", { uri }),
 
   /** Writes to %LOCALAPPDATA%\Coucou\coucou.log, next to the Rust lines. */
   log: (message: string) => call<void>("log_line", { message }),
@@ -481,14 +538,27 @@ export const Bridge = {
 
   // ── Spotify (src-tauri/src/spotify.rs) ────────────────────────────────────
   /** Reads the player again (the card came on screen) and reports it. */
-  spotifyRefresh: () => call<SpotifyState | null>("spotify_refresh"),
+  spotifyRefresh: (knownArtwork: string | null) => call<SpotifyState | null>("spotify_refresh", { knownArtwork }),
+  compactMedia: () => call<CompactMedia>("compact_media"),
+  spotifyVolume: (change?: SpotifyVolumeChange) => call<SpotifyVolume>("spotify_audio_volume", {
+    level: change?.level,
+    toggleMute: change?.toggleMute,
+  }),
   /** True when Spotify took it. `value`: seconds for seek, 0/1 for shuffle and repeat, 0…100 for volume. */
   spotifyControl: (action: SpotifyAction, value?: number) =>
     call<boolean>("spotify_control", { action, value: value ?? null }),
   /** Brings Spotify forward or starts it; without it, its download page. */
   spotifyOpen: () => call<boolean>("spotify_open"),
-  /** Whether there is a Spotify to launch (Settings). */
-  spotifyInstalled: () => call<boolean>("spotify_installed"),
+  spotifySearchTracks: (query: string) => callOrThrow<SpotifySearchResults>("spotify_search_tracks", { query }),
+  spotifyGetAlbumTracks: (albumId: string) => callOrThrow<SpotifyAlbumDetail>("spotify_get_album_tracks", { albumId }),
+  spotifyGetArtistOverview: (artistId: string) => callOrThrow<SpotifyArtistOverview>("spotify_get_artist_overview", { artistId }),
+  spotifyPlayTrack: (trackUri: string, contextUri?: string) =>
+    callOrThrow<void>("spotify_play_track", { trackUri, contextUri: contextUri ?? null }),
+  spotifyPlayContext: (contextUri: string) => callOrThrow<void>("spotify_play_context", { contextUri }),
+  spotifyPlayTracks: (uris: string[]) => callOrThrow<void>("spotify_play_tracks", { uris }),
+  spotifyAuthStatus: () => call<SpotifyAuthStatus>("spotify_auth_status"),
+  spotifyConnect: (clientId: string) => callOrThrow<void>("spotify_connect", { clientId }),
+  spotifyDisconnect: () => callOrThrow<void>("spotify_disconnect"),
 
   // ── WhatsApp (src-tauri/src/whatsapp) ─────────────────────────────────────
   /** The island's copy, asked once at start (then the "whatsapp" event). Island only. */
@@ -496,10 +566,26 @@ export const Bridge = {
   /** A conversation opened in the card: its latest messages, the receipt if Settings says so. */
   whatsappOpen: (chat: string) => call<void>("whatsapp_open", { chat }),
   whatsappClose: (chat: string) => call<void>("whatsapp_close", { chat }),
+  whatsappMedia: (chat: string, messageId: string) => call<ArrayBuffer>("whatsapp_media", { chat, messageId }),
+  whatsappOpenMedia: (chat: string, messageId: string) => call<boolean>("whatsapp_open_media", { chat, messageId }),
   /** The card's ↗: WhatsApp Desktop at the open conversation, or WhatsApp Web without it. */
   whatsappOpenApp: () => call<boolean>("whatsapp_open_app"),
+  discordStatus: () => call<DiscordStatus>("discord_status"),
+  discordSnapshot: (knownRevision: string | null) =>
+    call<DiscordSnapshot>("discord_snapshot", { knownRevision }),
+  discordRequestAccess: () => call<DiscordStatus>("discord_request_access"),
+  discordOpen: () => call<void>("discord_open"),
+  discordNotificationSettings: () => call<void>("discord_notification_settings"),
+  discordVoiceAction: (action: DiscordVoiceAction) => call<DiscordVoiceState>("discord_voice_action", { action }),
+  discordVoiceState: (allowRpc = true) => call<DiscordVoiceState>("discord_voice_state", { allowRpc }),
+  discordRpcStatus: () => call<DiscordRpcStatus>("discord_rpc_status"),
+  discordRpcConnect: (clientId: string, clientSecret: string) =>
+    callOrThrow<DiscordRpcStatus>("discord_rpc_connect", { clientId, clientSecret }),
+  discordRpcDisconnect: () => callOrThrow<void>("discord_rpc_disconnect"),
+  discordClearNotifications: (ids: string[]) => call<number>("discord_clear_notifications", { ids }),
   /** Enter or the send button only. True once the gateway took it. */
-  whatsappSend: (chat: string, text: string) => call<boolean>("whatsapp_send", { chat, text }),
+  whatsappSend: (chat: string, text: string, clientMessageId?: string) =>
+    call<boolean>("whatsapp_send", { chat, text, clientMessageId }),
   /** A chat id, or (Settings) a phone number. */
   whatsappIgnore: (chat: string) => call<void>("whatsapp_ignore", { chat }),
   whatsappUnignore: (chat: string) => call<void>("whatsapp_unignore", { chat }),
@@ -748,7 +834,19 @@ export async function onDragDrop(handler: (e: DragDropPayload) => void) {
   };
 }
 
-export async function onEvent<T>(name: string, handler: (payload: T) => void) {
-  if (!IS_TAURI) return () => {};
-  return listen<T>(name, (e) => handler(e.payload));
+export async function onEvent<T>(name: string, handler: (payload: T) => void, signal?: AbortSignal) {
+  if (!IS_TAURI || signal?.aborted) return () => {};
+  const unlisten = await listen<T>(name, (e) => {
+    if (!signal?.aborted) handler(e.payload);
+  });
+  const stop = () => {
+    signal?.removeEventListener("abort", stop);
+    unlisten();
+  };
+  if (signal?.aborted) {
+    unlisten();
+    return () => {};
+  }
+  signal?.addEventListener("abort", stop, { once: true });
+  return stop;
 }

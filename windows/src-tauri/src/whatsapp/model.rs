@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-/// What a message holds besides text: only a label is shown, the media itself is never fetched.
+/// What a message holds besides text. Pictures in an open chat can be fetched by message ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Media {
@@ -23,10 +23,18 @@ pub enum Media {
     Other,
 }
 
+impl Media {
+    pub fn is_visual(&self) -> bool {
+        matches!(self, Self::Image | Self::Sticker)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_message_id: Option<String>,
     /// The conversation: a person (…@s.whatsapp.net, …@lid, …@c.us) or a group (…@g.us).
     pub chat: String,
     /// Who wrote it (in a group, the member; in a private chat, the chat itself).
@@ -39,6 +47,8 @@ pub struct Message {
     pub from_me: bool,
     /// The message mentions this account (only meaningful in groups).
     pub mentions_me: bool,
+    #[serde(skip)]
+    unread: bool,
     /// Set by the gateway when the chat name came with the message.
     #[serde(skip)]
     pub chat_name: Option<String>,
@@ -48,6 +58,7 @@ impl Message {
     pub fn new(id: &str, chat: &str, sender: &str, text: &str, date: i64) -> Self {
         Message {
             id: id.into(),
+            client_message_id: None,
             chat: chat.into(),
             sender: sender.into(),
             sender_name: String::new(),
@@ -56,6 +67,7 @@ impl Message {
             date,
             from_me: false,
             mentions_me: false,
+            unread: false,
             chat_name: None,
         }
     }
@@ -71,6 +83,8 @@ pub struct Conversation {
     /// Newest last, the last `Inbox::KEEP` only.
     pub messages: Vec<Message>,
     pub unread: u32,
+    #[serde(skip)]
+    pub unread_revision: u64,
     pub last_activity: i64,
 }
 
@@ -168,6 +182,8 @@ pub struct Inbox {
     seen: HashSet<String>,
     /// The same ids in arrival order, so the oldest are the ones forgotten.
     seen_order: VecDeque<String>,
+    /// Webhook deliveries can arrive out of order. Keep a short queue for unmatched read receipts.
+    awaiting_read: VecDeque<(String, String)>,
 }
 
 impl Inbox {
@@ -190,6 +206,13 @@ impl Inbox {
     /// `history`: an older message loaded on demand: kept, never counted as unread, never announced.
     pub fn add(&mut self, message: Message, filters: &Filters, name: Option<&str>, history: bool) -> Outcome {
         if self.seen.contains(&message.id) {
+            if let Some(client_message_id) = message.client_message_id {
+                if let Some(existing) = self.conversations.get_mut(&normalized(&message.chat))
+                    .and_then(|chat| chat.messages.iter_mut().find(|m| m.id == message.id && m.from_me))
+                {
+                    existing.client_message_id = Some(client_message_id);
+                }
+            }
             return Outcome::Duplicate;
         }
         let chat = normalized(&message.chat);
@@ -221,6 +244,7 @@ impl Inbox {
             is_group: group,
             messages: Vec::new(),
             unread: 0,
+            unread_revision: 0,
             last_activity: message.date,
         });
         if let Some(n) = given {
@@ -235,6 +259,7 @@ impl Inbox {
         let mentions = message.mentions_me;
         let mut msg = message;
         msg.chat = chat.clone();
+        msg.unread = !history && !from_me;
         conversation.messages.push(msg);
         conversation.messages.sort_by_key(|m| m.date);
         if conversation.messages.len() > Self::KEEP {
@@ -242,15 +267,24 @@ impl Inbox {
             conversation.messages.drain(0..extra);
         }
         conversation.last_activity = conversation.last_activity.max(date);
+        if !history {
+            conversation.unread_revision += 1;
+        }
 
         let outcome = if history {
             Outcome::Quiet
         } else if from_me {
             // You answered from the phone: it is read there.
-            conversation.unread = 0;
+            let through = conversation.messages.iter().rposition(|m| m.date <= date);
+            if let Some(through) = through {
+                for m in &mut conversation.messages[..=through] {
+                    m.unread = false;
+                }
+                conversation.unread = conversation.messages[through + 1..].iter().filter(|m| m.unread).count() as u32;
+            }
             Outcome::Quiet
         } else {
-            conversation.unread += 1;
+            conversation.unread = conversation.unread.saturating_add(1);
             if group && filters.mute_groups && !mentions {
                 Outcome::Quiet
             } else {
@@ -274,17 +308,75 @@ impl Inbox {
 
     /// Unread messages in the conversations the pill shows.
     pub fn visible_unread(&self, filters: &Filters) -> u32 {
-        self.visible(filters).iter().map(|c| c.unread).sum()
+        self.visible(filters).iter().fold(0_u32, |total, c| total.saturating_add(c.unread))
+    }
+
+    pub fn is_unread(&self, chat: &str, id: &str) -> bool {
+        self.conversations.get(chat).is_some_and(|c| c.messages.iter().any(|m| m.id == id && m.unread))
     }
 
     pub fn remove(&mut self, chat: &str) {
-        self.conversations.remove(&normalized(chat));
+        let chat = normalized(chat);
+        self.conversations.remove(&chat);
+        self.awaiting_read.retain(|(key, _)| key != &chat);
     }
 
-    pub fn mark_read(&mut self, chat: &str) {
-        if let Some(c) = self.conversations.get_mut(&normalized(chat)) {
-            c.unread = 0;
+    pub fn mark_read(&mut self, chat: &str) -> Vec<Message> {
+        let Some(c) = self.conversations.get_mut(&normalized(chat)) else { return Vec::new() };
+        c.unread = 0;
+        c.unread_revision += 1;
+        for m in &mut c.messages {
+            m.unread = false;
         }
+        c.messages.iter().filter(|m| !m.from_me).cloned().collect()
+    }
+
+    /// A receipt proves the chat was read through the newest incoming message it names.
+    pub fn read_through(&mut self, chat: &str, ids: &[String]) -> Vec<Message> {
+        let Some(c) = self.conversations.get_mut(&normalized(chat)) else { return Vec::new() };
+        let Some(through) = c.messages.iter().rposition(|m| !m.from_me && ids.contains(&m.id)) else { return Vec::new() };
+        for m in &mut c.messages[..=through] {
+            m.unread = false;
+        }
+        c.unread = c.messages[through + 1..].iter().filter(|m| m.unread).count() as u32;
+        c.unread_revision += 1;
+        c.messages[..=through].iter().filter(|m| !m.from_me).cloned().collect()
+    }
+
+    pub fn remember_read_receipts(&mut self, chat: &str, ids: &[String]) {
+        for id in ids.iter().rev().take(256) {
+            if self.seen.contains(id) { continue }
+            if self.awaiting_read.len() == 256 {
+                self.awaiting_read.pop_front();
+            }
+            self.awaiting_read.push_back((chat.to_owned(), id.clone()));
+        }
+    }
+
+    pub fn take_read_receipt(&mut self, chat: &str, id: &str) -> bool {
+        let count = self.awaiting_read.len();
+        self.awaiting_read.retain(|(key, message_id)| key != chat || message_id != id);
+        self.awaiting_read.len() != count
+    }
+
+    pub fn set_unread_count(&mut self, chat: &str, count: u32) -> Vec<Message> {
+        if count == 0 {
+            return self.mark_read(chat);
+        }
+        let Some(c) = self.conversations.get_mut(&normalized(chat)) else { return Vec::new() };
+        c.unread = count;
+        c.unread_revision += 1;
+        let mut remaining = count;
+        let mut read = Vec::new();
+        for m in c.messages.iter_mut().rev().filter(|m| !m.from_me) {
+            let unread = remaining > 0;
+            remaining = remaining.saturating_sub(1);
+            if m.unread && !unread {
+                read.push(m.clone());
+            }
+            m.unread = unread;
+        }
+        read
     }
 
     pub fn rename(&mut self, chat: &str, name: &str) {
@@ -301,6 +393,7 @@ impl Inbox {
         self.conversations.clear();
         self.seen.clear();
         self.seen_order.clear();
+        self.awaiting_read.clear();
     }
 }
 

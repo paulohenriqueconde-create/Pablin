@@ -9,7 +9,7 @@ import type { BotEmoteName, IslandViewName } from "../core/layout";
 import { Sound } from "../core/sound";
 import { State } from "../core/state";
 import { NO_UPDATE, mayOffer, type UpdateOffer, type UpdateStatus } from "../core/update";
-import { updateWaiting, type Later } from "../whats-new/whats-new";
+import { LATER_MS, updateWaiting, type Later } from "../whats-new/whats-new";
 
 /**
  * "Later" for the blue Mochi (whats-new.ts): which version, and when. Rust
@@ -62,20 +62,26 @@ class UpdateController {
     });
     await onEvent<UpdateOffer>("update-offer", (offer) => this.offer(offer));
     this.syncTray();
-    // A day after Later the blue comes back, island hidden or not: a look every half hour.
-    if (!this.trayLook) {
-      const look = setInterval(() => this.syncTray(), 30 * 60 * 1000) as unknown as { unref?: () => void };
-      look.unref?.(); // the tests run this in Node: the timer must not keep them alive
-      this.trayLook = true;
-    }
   }
 
   private trayBlue = false;
-  private trayLook = false;
+  private snoozeTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** The tray Mochi follows: blue while a new version waits, like the island's. */
   private syncTray() {
     const on = this.waiting();
+    clearTimeout(this.snoozeTimer);
+    this.snoozeTimer = undefined;
+    const later = this.laterMemo;
+    const now = Date.now();
+    if (!on && later && later.version === this.status.latest?.version && later.at <= now &&
+        later.at + LATER_MS > now && updateWaiting(this.status, null, now)) {
+      this.snoozeTimer = setTimeout(() => {
+        this.syncTray();
+        State.notify();
+      }, later.at + LATER_MS - now);
+      (this.snoozeTimer as unknown as { unref?: () => void }).unref?.();
+    }
     if (on === this.trayBlue) return;
     this.trayBlue = on;
     void Bridge.trayUpdateHint(on);

@@ -4,7 +4,6 @@
 
 import { h, clear } from "../../views/dom";
 import { t } from "../../i18n/i18n";
-import { onEvent } from "../../core/bridge";
 import { FlowBridge, flowKeyId, type Edge, type FlowKey, type ModelsStatus } from "../../core/flow";
 import { comboFromKeys } from "../keys";
 import type { HubContext } from "../shell";
@@ -47,13 +46,10 @@ export function modelsControl(ctx: HubContext, onReady?: () => void): HTMLElemen
     }
   };
   draw(ctx.status.models);
-  void onEvent<ModelsStatus>("speech-models", (models) => {
-    if (!el.isConnected) return;
-    const wasReady = ctx.status.models.parakeet.state === "ready";
-    ctx.status.models = models;
+  ctx.onModelsChanged = (models, previous) => {
     draw(models);
-    if (!wasReady && models.parakeet.state === "ready") onReady?.();
-  });
+    if (previous.parakeet.state !== "ready" && models.parakeet.state === "ready") onReady?.();
+  };
   return el;
 }
 

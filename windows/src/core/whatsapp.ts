@@ -16,6 +16,7 @@ export type WaMedia =
 
 export interface WaMessage {
   id: string;
+  clientMessageId?: string;
   chat: string;
   sender: string;
   senderName: string;
@@ -47,6 +48,8 @@ export type WaSendError =
 
 /** IslandView in src-tauri/src/whatsapp/mod.rs. */
 export interface WaIslandView {
+  visualMedia?: boolean;
+  generation?: number;
   on: boolean;
   link: WaLink;
   /** Newest first, filters applied. */
@@ -143,8 +146,9 @@ export const MEDIA_LABELS = {
 } as const;
 
 /** WAMessage.previewKey: the media's label (if any) and the text that goes with it. */
-export function previewParts(m: WaMessage): { label: string | null; value: string } {
+export function previewParts(m: Pick<WaMessage, "media" | "text">): { label: string | null; value: string } {
   const media = m.media;
+  if (!media) return { label: null, value: m.text ?? "" };
   switch (media.kind) {
     case "none": return { label: null, value: m.text };
     case "image": return { label: MEDIA_LABELS.image, value: m.text };
@@ -152,18 +156,21 @@ export function previewParts(m: WaMessage): { label: string | null; value: strin
     case "audio":
     case "voice": return { label: MEDIA_LABELS.voice, value: media.seconds != null ? duration(media.seconds) : "" };
     case "document": return { label: MEDIA_LABELS.document, value: media.name ?? m.text };
-    case "sticker": return { label: MEDIA_LABELS.sticker, value: "" };
+    case "sticker": return { label: MEDIA_LABELS.sticker, value: m.text };
     case "location": return { label: MEDIA_LABELS.location, value: "" };
     case "contact": return { label: MEDIA_LABELS.contact, value: "" };
     default: return { label: MEDIA_LABELS.other, value: m.text };
   }
 }
 
+export function previewText(m: Pick<WaMessage, "media" | "text">): string {
+  const { label, value } = previewParts(m);
+  return label == null ? value : value ? `${t(label)} · ${value}` : t(label);
+}
+
 /** waPreview: "Marie: see you", "You: ok", "Photo · look", "Voice message": one line. */
 export function preview(m: WaMessage, isGroup: boolean): string {
-  const { label, value } = previewParts(m);
-  let line = label == null ? value : value ? `${t(label)} · ${value}` : t(label);
-  line = line.replace(/\n/g, " ");
+  const line = previewText(m).replace(/\n/g, " ");
   if (m.fromMe) return `${t("You")}: ${line}`;
   if (isGroup && m.senderName) return `${m.senderName}: ${line}`;
   return line;

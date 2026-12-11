@@ -15,15 +15,17 @@ import { Bridge } from "../core/bridge";
 import { State } from "../core/state";
 import {
   WHATSAPP_GREEN, WHATSAPP_ID, WhatsApp, canSend, initials, keyAction, lastMessages, linkColor, linkLabel,
-  preview, previewParts, sendErrorLabel, timeAgo, type WaConversation, type WaMessage,
+  preview, previewParts, sendErrorLabel, timeAgo, type WaConversation, type WaMessage, type WaSendError,
 } from "../core/whatsapp";
 import { language, t, tl } from "../i18n/i18n";
+import { buildWhatsAppMedia } from "./whatsapp-media";
+import { createServiceMochi } from "../mochi/service-bots";
 
 export interface WhatsAppCardHost {
   openSettings(): void;
   /** The island takes the keyboard for the reply field, and gives it back. */
   keyboard(on: boolean): void;
-  /** A reply is being typed: the island stays open until it is sent or cleared. */
+  /** The reply has focus or a draft: keep the island open. */
   holdOpen(on: boolean): void;
 }
 
@@ -41,11 +43,14 @@ function avatar(name: string, isGroup: boolean, size = 16): HTMLElement {
   return el;
 }
 
-function bubble(m: WaMessage, isGroup: boolean): HTMLElement {
+function bubble(m: WaMessage, isGroup: boolean, thumbnail?: HTMLElement): HTMLElement {
   const { label, value } = previewParts(m);
   const box = h("div", { class: m.fromMe ? "wa-bubble mine" : "wa-bubble" });
   if (isGroup && !m.fromMe && m.senderName) box.append(h("div", { class: "wa-sender", text: m.senderName }));
-  if (label) box.append(h("div", { class: "wa-media", text: t(label) }));
+  if (thumbnail) {
+    box.classList.toggle("sticker", m.media?.kind === "sticker");
+    box.append(thumbnail);
+  } else if (label) box.append(h("div", { class: "wa-media", text: t(label) }));
   if (value) box.append(h("div", { class: "wa-text", text: value }));
   return h("div", { class: m.fromMe ? "wa-line mine" : "wa-line" }, box);
 }
@@ -53,25 +58,34 @@ function bubble(m: WaMessage, isGroup: boolean): HTMLElement {
 export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   // ── The list ──
   const unreadTag = h("span", { class: "wa-unread" });
-  const head = h("div", { class: "int-head" }, dot(WHATSAPP_GREEN, 7), h("b", { text: "WhatsApp" }), unreadTag);
-  const listBody = h("div", {});
+  const head = h("div", { class: "int-head" }, createServiceMochi("whatsapp", 20), h("b", { text: "WhatsApp" }), unreadTag);
+  const listBody = h("div", { class: "wa-list-body" });
   const listView = h("div", { class: "wa-list" }, head, listBody);
 
   // ── The conversation ──
   const back = h("button", { class: "int-back wa-back", title: tl("Back") }, svg(ICONS.chevronLeft, 10, { stroke: 2.4 }));
   const convoAvatar = h("span", {});
   const convoName = h("b", { class: "wa-name" });
-  const convoHead = h("div", { class: "wa-head" }, back, convoAvatar, convoName);
+  const convoHead = h("div", { class: "wa-head" }, back, createServiceMochi("whatsapp", 18), convoAvatar, convoName);
   const messages = h("div", { class: "wa-messages" });
+  const media = buildWhatsAppMedia(messages, syncComposing);
+  const history = h("div", { class: "wa-history" }, messages, media.el);
   const field = h("textarea", { class: "wa-field", rows: "1", spellcheck: "true" }) as HTMLTextAreaElement;
   const sendBtn = h("button", { class: "wa-send", title: tl("Send") }, svg(ICONS.arrowUp, 12, { fill: "#0B0C0E" }));
   const reply = h("div", { class: "wa-reply" }, field, sendBtn);
   const note = h("div", { class: "wa-note" });
-  const convoView = h("div", { class: "wa-convo" }, convoHead, messages, reply, note);
+  const convoView = h("div", { class: "wa-convo" }, convoHead, history, reply, note);
 
   const el = h("div", { class: "int-card wa-card" }, listView, convoView);
 
   let openChat: string | null = null;
+  let lastConversation: WaConversation | undefined;
+  const drafts = new Map<string, string>();
+  const optimistic = new Map<string, { message: WaMessage; generation: number | undefined }>();
+  const failedSends = new Map<string, WaSendError | null>();
+  let nextMessageId = 0;
+  let sending = false;
+  let holding = false;
   /** The row whose "Ignore this chat" is showing (a right-click on it). */
   let ignoring: string | null = null;
   let listKey = "";
@@ -82,21 +96,28 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
 
   function open(id: string) {
     openChat = id;
+    lastConversation = current();
     ignoring = null;
-    field.value = "";
     convoKey = "";
-    void Bridge.whatsappOpen(id);
+    media.start(id, Bridge.whatsappOpen(id));
     host.keyboard(true);
-    window.setTimeout(() => field.focus(), 120);
     sync();
+    field.focus({ preventScroll: true });
+    window.setTimeout(() => {
+      if (openChat === id && field.isConnected && document.activeElement === document.body) {
+        field.focus({ preventScroll: true });
+      }
+    }, 120);
   }
 
   function close() {
     if (openChat == null) return;
     void Bridge.whatsappClose(openChat);
     openChat = null;
+    lastConversation = undefined;
     field.value = "";
-    host.holdOpen(false);
+    media.reset();
+    syncComposing();
     host.keyboard(false);
     listKey = "";
     sync();
@@ -105,20 +126,46 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   async function send() {
     const chat = openChat;
     const text = field.value;
-    if (!chat || !canSend(text, WhatsApp.view.sending)) return;
-    const sent = await Bridge.whatsappSend(chat, text);
-    if (sent && openChat === chat && field.value === text) {
-      field.value = "";
-      host.holdOpen(false);
-      syncSendButton();
+    if (!chat || !canSend(text, sending || WhatsApp.view.sending)) return;
+    field.focus({ preventScroll: true });
+    const date = Date.now();
+    const id = `pending-${date}-${++nextMessageId}`;
+    sending = true;
+    failedSends.delete(chat);
+    drafts.delete(chat);
+    field.value = "";
+    optimistic.set(id, {
+      generation: WhatsApp.view.generation,
+      message: {
+        id, chat, sender: "", senderName: "", text: text.trim(), media: { kind: "none" },
+        date, fromMe: true, mentionsMe: false,
+      },
+    });
+    sync();
+    messages.scrollTop = messages.scrollHeight;
+    const sent = await Bridge.whatsappSend(chat, text, id);
+    sending = false;
+    if (!sent) {
+      optimistic.delete(id);
+      if (!drafts.has(chat)) drafts.set(chat, text);
+      failedSends.set(chat, WhatsApp.view.sendError);
     }
-    field.focus();
+    sync();
   }
 
   back.addEventListener("click", close);
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && media.dismiss(true)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
   sendBtn.addEventListener("click", () => void send());
+  field.addEventListener("focus", syncComposing);
+  field.addEventListener("blur", syncComposing);
   field.addEventListener("input", () => {
-    host.holdOpen(field.value.trim().length > 0);
+    if (openChat != null) drafts.set(openChat, field.value);
+    syncComposing();
     syncSendButton();
   });
   field.addEventListener("keydown", (e) => {
@@ -137,16 +184,32 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   // Leaving the card (another pill, another view, the island folded) closes the conversation.
   State.subscribe(() => {
     if (openChat == null) return;
-    if (State.mode !== "expanded" || State.view !== "overview" || State.focusTask?.id !== WHATSAPP_ID || !WhatsApp.view.on) {
+    if (State.mode !== "expanded" || State.view !== "overview" || State.focusTask?.id !== WHATSAPP_ID ||
+        State.visibleOverviewPanel || State.showingPlanDetail || !WhatsApp.view.on) {
       close();
     }
   });
 
+  function syncComposing() {
+    State.whatsappComposing = openChat != null && (field.value.length > 0 || document.activeElement === field);
+    const next = State.whatsappComposing || media.viewing;
+    if (holding !== next) {
+      holding = next;
+      host.holdOpen(next);
+    }
+  }
+
+  function restoreDraft(chat: string) {
+    const draft = drafts.get(chat) ?? "";
+    // Assigning a value again moves the caret, even if only the history changed.
+    if (field.value !== draft) field.value = draft;
+    syncComposing();
+  }
+
   function syncSendButton() {
-    const ok = canSend(field.value, WhatsApp.view.sending);
+    const ok = canSend(field.value, sending || WhatsApp.view.sending);
     sendBtn.classList.toggle("ready", ok);
     sendBtn.disabled = !ok;
-    field.disabled = WhatsApp.view.sending;
   }
 
   function row(c: WaConversation): HTMLElement {
@@ -194,6 +257,7 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
     listKey = key;
     unreadTag.textContent = v.unread > 0 ? t("{0} unread", { 0: v.unread }) : "";
     unreadTag.style.display = v.unread > 0 ? "" : "none";
+    const scrollTop = listBody.scrollTop;
     clear(listBody);
     if (v.link.state !== "connected") {
       listBody.append(
@@ -207,33 +271,44 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
     } else {
       listBody.append(h("div", { class: "int-rows wa-rows" }, ...v.conversations.map(row)));
     }
+    listBody.scrollTop = scrollTop;
   }
 
   function syncConversation(c: WaConversation) {
     const v = WhatsApp.view;
-    const shown = lastMessages(c);
-    const key = [language(), c.id, c.name, ...shown.map((m) => m.id)].join("~");
+    const pending = [...optimistic.values()].map(({ message }) => message).filter((message) => message.chat === c.id);
+    const shown = lastMessages({ ...c, messages: [...c.messages, ...pending] });
+    const key = JSON.stringify([language(), c.id, c.name, v.visualMedia, shown]);
     if (key !== convoKey) {
-      const wasAtBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 24;
+      const scrollTop = messages.scrollTop;
+      const wasAtBottom = messages.scrollHeight - scrollTop - messages.clientHeight < 24;
       const first = convoKey === "";
       convoKey = key;
       clear(convoAvatar);
       convoAvatar.append(avatar(c.name, c.isGroup));
       convoName.textContent = c.name;
       convoName.title = c.id.split("@")[0];
-      clear(messages);
-      for (const m of shown) messages.append(bubble(m, c.isGroup));
-      // The newest at the bottom, in view.
-      if (first || wasAtBottom) messages.scrollTop = messages.scrollHeight;
+      media.keep(v.visualMedia
+        ? new Set(shown.filter((m) => m.media?.kind === "image" || m.media?.kind === "sticker").map((m) => m.id))
+        : undefined);
+      messages.replaceChildren(...shown.map((m) => {
+        const kind = m.media?.kind;
+        const thumbnail = v.visualMedia && (kind === "image" || kind === "sticker") ? media.thumbnail(m.id, kind) : undefined;
+        return bubble(m, c.isGroup, thumbnail);
+      }));
+      // Follow new messages only while the reader is already at the bottom.
+      messages.scrollTop = first || wasAtBottom ? messages.scrollHeight : scrollTop;
     }
+    restoreDraft(c.id);
     field.placeholder = t("Reply…  (Shift+Enter: new line)");
     note.className = "wa-note";
-    if (v.link.state !== "connected") {
+    const sendError = failedSends.get(c.id);
+    if (sendError !== undefined) {
+      note.textContent = sendError ? sendErrorLabel(sendError) : t("Could not send the message");
+      note.classList.add("err");
+    } else if (v.link.state !== "connected") {
       note.textContent = linkLabel(v.link);
       note.classList.add("warn");
-    } else if (v.sendError) {
-      note.textContent = sendErrorLabel(v.sendError);
-      note.classList.add("err");
     } else {
       note.textContent = "";
     }
@@ -241,9 +316,22 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   }
 
   function sync() {
-    const c = current();
-    // Kept open through a missed check (the draft too): only gone when WhatsApp is off or the
-    // conversation left the list (ignored).
+    if (!WhatsApp.view.on) optimistic.clear();
+    if (optimistic.size > 0) {
+      for (const [id, pending] of optimistic) {
+        if (pending.generation !== WhatsApp.view.generation || !WhatsApp.view.conversations.some((c) => c.id === pending.message.chat)) {
+          optimistic.delete(id);
+        }
+      }
+      for (const conversation of WhatsApp.view.conversations) {
+        for (const message of conversation.messages) {
+          if (message.clientMessageId) optimistic.delete(message.clientMessageId);
+        }
+      }
+    }
+    const latest = current();
+    if (latest) lastConversation = latest;
+    const c = latest ?? (State.whatsappComposing ? lastConversation : undefined);
     if (openChat != null && (!c || !WhatsApp.view.on)) {
       close();
       return;

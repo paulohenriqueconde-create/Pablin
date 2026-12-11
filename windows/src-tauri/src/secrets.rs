@@ -123,14 +123,36 @@ pub const INTERNAL_KEYS: &[&str] = &[
     "whatsapp-url",
     "whatsapp-api-key",
     "whatsapp-webhook-secret",
+    "discord-rpc-credential",
+    "spotify-web-credential",
+    #[cfg(windows)]
+    "ponto-meu-credential",
+    "pulso-credential",
+    "opens-credential",
+];
+
+#[cfg(windows)]
+pub(crate) const PONTO_CREDENTIAL_PARTS: [[&str; 8]; 2] = [
+    [
+        "ponto-meu-a0", "ponto-meu-a1", "ponto-meu-a2", "ponto-meu-a3",
+        "ponto-meu-a4", "ponto-meu-a5", "ponto-meu-a6", "ponto-meu-a7",
+    ],
+    [
+        "ponto-meu-b0", "ponto-meu-b1", "ponto-meu-b2", "ponto-meu-b3",
+        "ponto-meu-b4", "ponto-meu-b5", "ponto-meu-b6", "ponto-meu-b7",
+    ],
 ];
 
 /// Whether the keystore would accept this key through `get_internal` / `set_internal`.
 pub fn is_internal(key: &str) -> bool {
+    #[cfg(windows)]
+    if PONTO_CREDENTIAL_PARTS.iter().any(|bank| bank.contains(&key)) {
+        return true;
+    }
     INTERNAL_KEYS.contains(&key)
 }
 
-fn internal_entry(key: &str) -> Result<Entry, String> {
+pub(crate) fn internal_entry(key: &str) -> Result<Entry, String> {
     if !is_internal(key) {
         return Err(format!("unknown key {key}"));
     }

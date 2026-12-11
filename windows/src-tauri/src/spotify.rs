@@ -20,7 +20,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, WebviewWindow};
 
 pub const PILL_ID: &str = "integration_spotify";
 /// Where "Get Spotify" leads when it isn't installed.
@@ -420,21 +420,124 @@ fn emit_state(app: &AppHandle, state: &PlayerState) {
 
 // ── Commands ──────────────────────────────────────────────────────────────────
 
+#[derive(Clone, Eq, PartialEq, Serialize)]
+pub struct CompactMedia {
+    title: String,
+    artist: String,
+}
+
+/// The cached Windows system media item for the island's compact view.
+#[tauri::command]
+pub fn compact_media(window: WebviewWindow) -> Option<CompactMedia> {
+    if window.label() != crate::island::WINDOW_LABEL {
+        return None;
+    }
+    #[cfg(windows)]
+    return win::compact_media();
+    #[cfg(not(windows))]
+    None
+}
+
 /// The player as it is now, read again from Spotify (the card coming on
 /// screen: seeks made in Spotify's own window are never signalled).
 #[tauri::command]
-pub async fn spotify_refresh(app: AppHandle) -> Option<PlayerState> {
+pub async fn spotify_refresh(app: AppHandle, known_artwork: Option<String>) -> Option<PlayerState> {
+    #[cfg(not(windows))]
+    let _ = known_artwork;
     #[cfg(target_os = "linux")]
     {
         tauri::async_runtime::spawn_blocking(move || linux::refresh(&linux::Out::App(app))).await.ok().flatten()
     }
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(move || win::refresh(&app)).await.ok().flatten()
+        tauri::async_runtime::spawn_blocking(move || win::refresh(&app, known_artwork.as_deref()))
+            .await
+            .ok()
+            .flatten()
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = app;
+        None
+    }
+}
+
+#[derive(Serialize)]
+pub struct SpotifyVolume {
+    level: u8,
+    muted: bool,
+    system: bool,
+}
+
+mod loopback;
+mod web;
+pub use web::{AlbumDetail, ArtistOverview, AuthStatus, Search};
+
+#[tauri::command]
+pub async fn spotify_search_tracks(query: String) -> Result<Search, String> {
+    web::search(&query).await
+}
+
+#[tauri::command]
+pub async fn spotify_get_album_tracks(album_id: String) -> Result<AlbumDetail, String> {
+    web::album_tracks(&album_id).await
+}
+
+#[tauri::command]
+pub async fn spotify_get_artist_overview(artist_id: String) -> Result<ArtistOverview, String> {
+    web::artist_overview(&artist_id).await
+}
+
+/// Starts playback on a Spotify Connect device without launching its window.
+#[tauri::command]
+pub async fn spotify_play_track(track_uri: String, context_uri: Option<String>) -> Result<(), String> {
+    web::play_track(&track_uri, context_uri.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn spotify_play_context(context_uri: String) -> Result<(), String> {
+    web::play_context(&context_uri).await
+}
+
+#[tauri::command]
+pub async fn spotify_play_tracks(uris: Vec<String>) -> Result<(), String> {
+    web::play_tracks(uris).await
+}
+
+fn settings_only(window: &WebviewWindow) -> Result<(), String> {
+    (window.label() == crate::HUB_LABEL).then_some(()).ok_or_else(|| "settings_only".into())
+}
+
+#[tauri::command]
+pub async fn spotify_auth_status(window: WebviewWindow) -> Result<AuthStatus, String> {
+    settings_only(&window)?;
+    Ok(web::status().await)
+}
+
+#[tauri::command]
+pub async fn spotify_connect(app: AppHandle, window: WebviewWindow, client_id: String) -> Result<(), String> {
+    settings_only(&window)?;
+    web::start(&app, client_id).await
+}
+
+#[tauri::command]
+pub async fn spotify_disconnect(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    settings_only(&window)?;
+    web::disconnect(&app).await
+}
+
+/// Read or change the local Spotify session in the Windows mixer.
+#[tauri::command]
+pub async fn spotify_audio_volume(level: Option<u8>, toggle_mute: Option<bool>) -> Option<SpotifyVolume> {
+    #[cfg(windows)]
+    {
+        let toggle_mute = toggle_mute.unwrap_or(false);
+        tauri::async_runtime::spawn_blocking(move || win::audio_volume(level, toggle_mute))
+            .await.ok().flatten()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (level, toggle_mute);
         None
     }
 }
@@ -476,31 +579,17 @@ pub async fn spotify_open() -> bool {
     }
 }
 
-/// For Settings: whether there is a Spotify to launch.
-#[tauri::command]
-pub fn spotify_installed() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        linux::installed()
-    }
-    #[cfg(windows)]
-    {
-        win::installed()
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        false
-    }
-}
-
-/// Starts the listener when the pill is declared, stops it when it is not.
+/// Starts Spotify's listener when the pill is declared, stops it when it is not.
 /// Called at launch and after every settings save.
 pub fn sync(app: &AppHandle, active_integrations: &[String]) {
     let on = active_integrations.iter().any(|id| id == PILL_ID);
     #[cfg(target_os = "linux")]
     linux::sync(app, on);
     #[cfg(windows)]
-    win::sync(app, on);
+    {
+        win::start_compact_media(app);
+        win::sync(app, on);
+    }
     #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (app, on);
 }
@@ -1346,8 +1435,7 @@ mod linux {
 // any app through GlobalSystemMediaTransportControlsSessionManager: track,
 // thumbnail, status, timeline, shuffle and repeat as properties with change
 // events, and play/pause, skip, seek, shuffle and repeat as requests. The
-// volume isn't part of it; it is Spotify's own volume in the Windows mixer
-// (Core Audio), read whenever the rest is.
+// volume control uses the Windows mixer (Core Audio) on demand.
 
 /// The media session ids Spotify registers: "Spotify.exe" (the installer from
 /// spotify.com) or "SpotifyAB.SpotifyMusic_…!Spotify" (the Microsoft Store).
@@ -1403,10 +1491,10 @@ mod win {
     use super::*;
     use std::collections::VecDeque;
     use std::path::PathBuf;
-    use std::sync::mpsc::{self, Receiver, Sender};
-    use std::sync::{LazyLock, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use std::sync::mpsc::{self, Receiver, SyncSender};
+    use std::sync::{Arc, LazyLock, Mutex};
 
-    use windows::core::Interface;
     use windows::Foundation::TypedEventHandler;
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
@@ -1416,45 +1504,73 @@ mod win {
     };
     use windows::Media::MediaPlaybackAutoRepeatMode;
     use windows::Storage::Streams::DataReader;
-    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Media::Audio::{
-        eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
-        MMDeviceEnumerator,
+        eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
 
     /// What wakes the listener.
     enum Wake {
         /// The session's track, status or timeline moved.
-        Changed,
+        Changed = 1,
         /// A player appeared or went away: find Spotify's session again.
-        Sessions,
-        Stop,
+        Sessions = 2,
+        Stop = 4,
+    }
+
+    /// Coalesce WinRT bursts while a media read is in flight. One queued token
+    /// is enough and the bit flags preserve rebind and stop even if it is full.
+    #[derive(Clone)]
+    struct WakeSender {
+        pending: Arc<AtomicU8>,
+        signal: SyncSender<()>,
+    }
+
+    impl WakeSender {
+        fn send(&self, wake: Wake) {
+            self.pending.fetch_or(wake as u8, Ordering::Release);
+            let _ = self.signal.try_send(());
+        }
+
+        fn wait(&self, receiver: &Receiver<()>) -> Option<u8> {
+            while receiver.recv().is_ok() {
+                let pending = self.pending.swap(0, Ordering::AcqRel);
+                if pending != 0 {
+                    return Some(pending);
+                }
+            }
+            None
+        }
     }
 
     struct Shared {
         /// Bumped on every start and stop: a listener from an older one quits.
         generation: u64,
         active: bool,
-        wake: Option<Sender<Wake>>,
+        wake: Option<WakeSender>,
         state: PlayerState,
+        art_sent: Option<String>,
     }
 
-    static SHARED: LazyLock<Mutex<Shared>> =
-        LazyLock::new(|| Mutex::new(Shared { generation: 0, active: false, wake: None, state: PlayerState::default() }));
+    static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared {
+        generation: 0, active: false, wake: None, state: PlayerState::default(), art_sent: None,
+    }));
 
     /// Covers already read, by the track's art key; the newest last.
     static ART: LazyLock<Mutex<VecDeque<(String, String)>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
-    /// WinRT and Core Audio need COM on the calling thread. A thread that has it
-    /// already, in either model, keeps it.
-    fn com() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    struct ComScope(bool);
+
+    impl Drop for ComScope {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
         }
+    }
+
+    fn com() -> ComScope {
+        ComScope(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
     }
 
     fn current(generation: u64) -> bool {
@@ -1462,11 +1578,136 @@ mod win {
         s.active && s.generation == generation
     }
 
+    // Compact media uses the Windows current session. It publishes only the
+    // player metadata and has no access to Spotify state, artwork or controls.
+    static COMPACT_STARTED: AtomicBool = AtomicBool::new(false);
+    static COMPACT_MEDIA: Mutex<Option<CompactMedia>> = Mutex::new(None);
+
+    pub fn compact_media() -> Option<CompactMedia> {
+        COMPACT_MEDIA.lock().unwrap().clone()
+    }
+
+    pub fn start_compact_media(app: &AppHandle) {
+        if COMPACT_STARTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let app = app.clone();
+        let result = std::thread::Builder::new().name("coucou-compact-media".into()).spawn(move || {
+            listen_compact_media(&app);
+            publish_compact_media(&app, None);
+            COMPACT_STARTED.store(false, Ordering::Release);
+        });
+        if let Err(err) = result {
+            COMPACT_STARTED.store(false, Ordering::Release);
+            crate::log::line(format!("compact media: no listener thread: {err}"));
+        }
+    }
+
+    fn listen_compact_media(app: &AppHandle) {
+        let _com = com();
+        let manager = match Manager::RequestAsync().and_then(|op| op.get()) {
+            Ok(manager) => manager,
+            Err(err) => {
+                crate::log::line(format!("compact media: no media sessions: {err}"));
+                return;
+            }
+        };
+        let (signal, rx) = mpsc::sync_channel(1);
+        let tx = WakeSender { pending: Arc::new(AtomicU8::new(0)), signal };
+        let current_token = {
+            let tx = tx.clone();
+            manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                tx.send(Wake::Sessions);
+                Ok(())
+            })).ok()
+        };
+        let sessions_token = {
+            let tx = tx.clone();
+            manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                tx.send(Wake::Sessions);
+                Ok(())
+            })).ok()
+        };
+        let mut bound: Option<CompactSession> = None;
+        let mut rebind = true;
+        loop {
+            if rebind {
+                let next = manager.GetCurrentSession().ok();
+                if next.as_ref() != bound.as_ref().map(|bound| &bound.session) {
+                    bound = next.map(|session| CompactSession::bind(session, &tx));
+                }
+            }
+            let item = bound.as_ref().and_then(|bound| compact_snapshot(&bound.session));
+            // A media-property read may finish after the current app changed.
+            // Act on the queued rebind before publishing that old app's track.
+            if tx.pending.load(Ordering::Acquire) & Wake::Sessions as u8 == 0 {
+                publish_compact_media(app, item);
+            }
+            let Some(pending) = tx.wait(&rx) else { break };
+            rebind = pending & Wake::Sessions as u8 != 0;
+        }
+        drop(bound);
+        if let Some(token) = current_token {
+            let _ = manager.RemoveCurrentSessionChanged(token);
+        }
+        if let Some(token) = sessions_token {
+            let _ = manager.RemoveSessionsChanged(token);
+        }
+    }
+
+    struct CompactSession {
+        session: Session,
+        media: Option<i64>,
+        playback: Option<i64>,
+    }
+
+    impl CompactSession {
+        fn bind(session: Session, tx: &WakeSender) -> Self {
+            let media = session.MediaPropertiesChanged(&wake_on(tx)).ok();
+            let playback = session.PlaybackInfoChanged(&wake_on(tx)).ok();
+            Self { session, media, playback }
+        }
+    }
+
+    impl Drop for CompactSession {
+        fn drop(&mut self) {
+            if let Some(token) = self.media {
+                let _ = self.session.RemoveMediaPropertiesChanged(token);
+            }
+            if let Some(token) = self.playback {
+                let _ = self.session.RemovePlaybackInfoChanged(token);
+            }
+        }
+    }
+
+    fn compact_snapshot(session: &Session) -> Option<CompactMedia> {
+        if session.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? != Status::Playing {
+            return None;
+        }
+        let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+        let title = props.Title().ok()?.to_string_lossy().trim().to_owned();
+        if title.is_empty() {
+            return None;
+        }
+        let artist = props.Artist().map(|artist| artist.to_string_lossy().trim().to_owned()).unwrap_or_default();
+        Some(CompactMedia { title, artist })
+    }
+
+    fn publish_compact_media(app: &AppHandle, item: Option<CompactMedia>) {
+        use tauri::Emitter;
+        let mut previous = COMPACT_MEDIA.lock().unwrap();
+        if *previous == item {
+            return;
+        }
+        previous.clone_from(&item);
+        drop(previous);
+        let _ = app.emit_to(crate::island::WINDOW_LABEL, "compact-media", item);
+    }
+
     // ── Start / stop ──────────────────────────────────────────────────────────
 
     pub fn sync(app: &AppHandle, on: bool) {
-        let (tx, rx) = mpsc::channel();
-        let (old, generation, state) = {
+        let (old, generation, state, channel) = {
             let mut s = SHARED.lock().unwrap();
             if s.active == on {
                 return;
@@ -1474,16 +1715,20 @@ mod win {
             s.active = on;
             s.generation += 1;
             s.state = PlayerState { installed: installed(), ..PlayerState::default() };
+            s.art_sent = None;
             let old = s.wake.take();
-            if on {
+            let channel = on.then(|| {
+                let (signal, rx) = mpsc::sync_channel(1);
+                let tx = WakeSender { pending: Arc::new(AtomicU8::new(0)), signal };
                 s.wake = Some(tx.clone());
-            }
-            (old, s.generation, s.state.clone())
+                (tx, rx)
+            });
+            (old, s.generation, s.state.clone(), channel)
         };
         if let Some(old) = old {
-            let _ = old.send(Wake::Stop);
+            old.send(Wake::Stop);
         }
-        if on {
+        if let Some((tx, rx)) = channel {
             let app = app.clone();
             let spawned = std::thread::Builder::new()
                 .name("coucou-spotify".into())
@@ -1498,8 +1743,8 @@ mod win {
 
     /// Waits on the session's events and tells the island what changed. Nothing
     /// runs between events.
-    fn listen(app: AppHandle, generation: u64, tx: Sender<Wake>, rx: Receiver<Wake>) {
-        com();
+    fn listen(app: AppHandle, generation: u64, tx: WakeSender, rx: Receiver<()>) {
+        let _com = com();
         let manager = match Manager::RequestAsync().and_then(|op| op.get()) {
             Ok(m) => m,
             Err(err) => {
@@ -1511,7 +1756,7 @@ mod win {
             let tx = tx.clone();
             manager
                 .SessionsChanged(&TypedEventHandler::new(move |_, _| {
-                    let _ = tx.send(Wake::Sessions);
+                    tx.send(Wake::Sessions);
                     Ok(())
                 }))
                 .ok()
@@ -1525,27 +1770,15 @@ mod win {
                     b.unbind();
                 }
                 bound = find_session(&manager).and_then(|s| Bound::bind(s, &tx));
-                rebind = false;
             }
-            read_and_emit(&app, generation, bound.as_ref().map(|b| &b.session));
+            read_and_emit(&app, generation, bound.as_ref().map(|b| &b.session), ArtRequest::Changed);
 
             // Events come in bursts (a new track moves everything): one read each.
-            let mut stop = false;
-            match rx.recv() {
-                Ok(Wake::Changed) => {}
-                Ok(Wake::Sessions) => rebind = true,
-                Ok(Wake::Stop) | Err(_) => stop = true,
-            }
-            while let Ok(more) = rx.try_recv() {
-                match more {
-                    Wake::Changed => {}
-                    Wake::Sessions => rebind = true,
-                    Wake::Stop => stop = true,
-                }
-            }
-            if stop {
+            let Some(pending) = tx.wait(&rx) else { break };
+            if pending & Wake::Stop as u8 != 0 {
                 break;
             }
+            rebind = pending & Wake::Sessions as u8 != 0;
         }
 
         if let Some(b) = bound {
@@ -1563,7 +1796,7 @@ mod win {
     }
 
     impl Bound {
-        fn bind(session: Session, tx: &Sender<Wake>) -> Option<Bound> {
+        fn bind(session: Session, tx: &WakeSender) -> Option<Bound> {
             let tokens = [
                 session.MediaPropertiesChanged(&wake_on(tx)).ok(),
                 session.PlaybackInfoChanged(&wake_on(tx)).ok(),
@@ -1587,10 +1820,10 @@ mod win {
     }
 
     /// A handler that wakes the listener, for any of the session's events.
-    fn wake_on<A: windows::core::RuntimeType + 'static>(tx: &Sender<Wake>) -> TypedEventHandler<Session, A> {
+    fn wake_on<A: windows::core::RuntimeType + 'static>(tx: &WakeSender) -> TypedEventHandler<Session, A> {
         let tx = tx.clone();
         TypedEventHandler::new(move |_, _| {
-            let _ = tx.send(Wake::Changed);
+            tx.send(Wake::Changed);
             Ok(())
         })
     }
@@ -1641,14 +1874,17 @@ mod win {
         Ok((snapshot, props))
     }
 
-    fn read_and_emit(app: &AppHandle, generation: u64, session: Option<&Session>) {
+    fn read_and_emit(app: &AppHandle, generation: u64, session: Option<&Session>, request: ArtRequest<'_>) {
         let read = session.and_then(|s| snapshot(s).ok());
-        let volume = read.as_ref().and_then(|_| spotify_volume());
         let now = now_ms();
         let (state, props) = {
             let mut s = SHARED.lock().unwrap();
             if !(s.active && s.generation == generation) {
                 return;
+            }
+            let next_art = read.as_ref().and_then(|(snap, _)| snap.track.as_ref()?.art_url.as_deref());
+            if s.state.track.as_ref().and_then(|track| track.art_url.as_deref()) != next_art {
+                s.art_sent = None;
             }
             let props = match read {
                 Some((snap, props)) => {
@@ -1662,9 +1898,6 @@ mod win {
                     s.state.anchor(snap.position, at);
                     s.state.shuffle = snap.shuffle;
                     s.state.repeat = snap.repeat;
-                    if let Some(v) = volume {
-                        s.state.volume = v;
-                    }
                     Some(props)
                 }
                 None => {
@@ -1678,32 +1911,57 @@ mod win {
         };
         emit_state(app, &state);
         if let (Some(props), Some(track)) = (props, state.track.as_ref()) {
-            artwork(app, track, &props);
+            artwork(app, generation, track, &props, request);
         }
     }
 
     // ── Artwork ───────────────────────────────────────────────────────────────
 
+    #[derive(Clone, Copy)]
+    enum ArtRequest<'a> {
+        Changed,
+        /// The page may have attached after the first event, or reloaded.
+        Refresh(Option<&'a str>),
+    }
+
+    fn needs_art(s: &Shared, generation: u64, key: &str, request: ArtRequest<'_>) -> bool {
+        s.active && s.generation == generation &&
+            s.state.track.as_ref().and_then(|track| track.art_url.as_deref()) == Some(key) &&
+            match request {
+                ArtRequest::Changed => s.art_sent.as_deref() != Some(key),
+                ArtRequest::Refresh(known) => known != Some(key),
+            }
+    }
+
     /// The track's cover, as a data URL (the page may not load anything
     /// remote). Read once per track; Spotify sometimes adds the thumbnail a
     /// moment after the title, and the next event brings it then.
-    fn artwork(app: &AppHandle, track: &Track, props: &MediaProperties) {
+    fn artwork(app: &AppHandle, generation: u64, track: &Track, props: &MediaProperties, request: ArtRequest<'_>) {
         use tauri::Emitter;
-        let Some(key) = track.art_url.clone() else { return };
-        let cached = ART.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, d)| d.clone());
+        let Some(key) = track.art_url.as_deref() else { return };
+        if !needs_art(&SHARED.lock().unwrap(), generation, key, request) {
+            return;
+        }
+        let cached = ART.lock().unwrap().iter().find(|(k, _)| k == key).map(|(_, d)| d.clone());
         let data = match cached {
             Some(data) => data,
             None => {
                 let Some(data) = thumbnail(props).as_deref().and_then(data_url) else { return };
                 let mut art = ART.lock().unwrap();
-                art.push_back((key.clone(), data.clone()));
+                art.retain(|(k, _)| k != key);
+                art.push_back((key.to_owned(), data.clone()));
                 while art.len() > 12 {
                     art.pop_front();
                 }
                 data
             }
         };
-        let _ = app.emit_to(crate::island::WINDOW_LABEL, ARTWORK_EVENT, Artwork { art_url: key, data_url: data });
+        let mut s = SHARED.lock().unwrap();
+        if needs_art(&s, generation, key, request) && app.emit_to(
+            crate::island::WINDOW_LABEL, ARTWORK_EVENT, Artwork { art_url: key.to_owned(), data_url: data },
+        ).is_ok() {
+            s.art_sent = Some(key.to_owned());
+        }
     }
 
     fn thumbnail(props: &MediaProperties) -> Option<Vec<u8>> {
@@ -1721,65 +1979,52 @@ mod win {
 
     // ── Volume: Spotify in the Windows mixer ──────────────────────────────────
 
-    /// Spotify's audio sessions on the default output.
-    fn spotify_audio() -> Vec<ISimpleAudioVolume> {
-        com();
-        let mut out = Vec::new();
+    pub fn audio_volume(level: Option<u8>, toggle_mute: bool) -> Option<SpotifyVolume> {
+        {
+            let s = SHARED.lock().unwrap();
+            if !s.active || !s.state.running {
+                return None;
+            }
+        }
+        let _com = com();
+        let level = level.map(|v| f32::from(v.min(100)) / 100.0);
+        let context = std::ptr::null();
         unsafe {
-            let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else {
-                return out;
-            };
-            let Ok(device) = devices.GetDefaultAudioEndpoint(eRender, eMultimedia) else { return out };
-            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return out };
-            let Ok(sessions) = manager.GetSessionEnumerator() else { return out };
-            for i in 0..sessions.GetCount().unwrap_or(0) {
-                let Ok(control) = sessions.GetSession(i) else { continue };
-                let Ok(control) = control.cast::<IAudioSessionControl2>() else { continue };
-                let pid = control.GetProcessId().unwrap_or(0);
-                if pid != 0 && is_spotify_process(pid) {
-                    if let Ok(volume) = control.cast::<ISimpleAudioVolume>() {
-                        out.push(volume);
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let sessions = crate::platform::app_audio_sessions(&devices, &["Spotify.exe"], true).ok()?;
+            let (actual_level, actual_mute, system) = if let Some(first) = sessions.first().map(|session| &session.volume) {
+                let muted = if toggle_mute { Some(!first.GetMute().ok()?.as_bool()) } else { None };
+                for session in sessions.iter().map(|session| &session.volume) {
+                    if let Some(level) = level {
+                        let _ = session.SetMasterVolume(level, context);
+                    }
+                    if let Some(muted) = muted {
+                        let _ = session.SetMute(muted, context);
                     }
                 }
-            }
+                (first.GetMasterVolume().ok()?, first.GetMute().ok()?.as_bool(), false)
+            } else {
+                let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+                let volume = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()?;
+                if let Some(level) = level {
+                    let _ = volume.SetMasterVolumeLevelScalar(level, context);
+                }
+                if toggle_mute {
+                    let _ = volume.SetMute(!volume.GetMute().ok()?.as_bool(), context);
+                }
+                (volume.GetMasterVolumeLevelScalar().ok()?, volume.GetMute().ok()?.as_bool(), true)
+            };
+            Some(SpotifyVolume {
+                level: (actual_level.clamp(0.0, 1.0) * 100.0).round() as u8,
+                muted: actual_mute,
+                system,
+            })
         }
-        out
-    }
-
-    fn is_spotify_process(pid: u32) -> bool {
-        unsafe {
-            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-            let mut buf = [0u16; 1024];
-            let mut len = buf.len() as u32;
-            let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
-            let _ = CloseHandle(process);
-            if named.is_err() {
-                return false;
-            }
-            let path = String::from_utf16_lossy(&buf[..len as usize]);
-            path.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("spotify.exe"))
-        }
-    }
-
-    /// 0…100, or None while Spotify has no audio session (nothing played yet).
-    fn spotify_volume() -> Option<i32> {
-        let level = unsafe { spotify_audio().first()?.GetMasterVolume().ok()? };
-        Some((level * 100.0).round().clamp(0.0, 100.0) as i32)
-    }
-
-    fn set_spotify_volume(percent: f64) -> bool {
-        let level = (percent / 100.0).clamp(0.0, 1.0) as f32;
-        let sessions = spotify_audio();
-        let mut done = false;
-        for volume in &sessions {
-            done |= unsafe { volume.SetMasterVolume(level, std::ptr::null()).is_ok() };
-        }
-        done
     }
 
     // ── Commands ──────────────────────────────────────────────────────────────
 
-    pub fn refresh(app: &AppHandle) -> Option<PlayerState> {
+    pub fn refresh(app: &AppHandle, known_artwork: Option<&str>) -> Option<PlayerState> {
         let generation = {
             let s = SHARED.lock().unwrap();
             if !s.active {
@@ -1787,15 +2032,18 @@ mod win {
             }
             s.generation
         };
-        com();
+        let _com = com();
         let manager = Manager::RequestAsync().and_then(|op| op.get()).ok();
         let session = manager.as_ref().and_then(find_session);
-        read_and_emit(app, generation, session.as_ref());
+        read_and_emit(app, generation, session.as_ref(), ArtRequest::Refresh(known_artwork));
         let s = SHARED.lock().unwrap();
         (s.active && s.generation == generation).then(|| s.state.clone())
     }
 
     pub fn control(app: &AppHandle, action: &str, value: Option<f64>) -> bool {
+        if action == "volume" {
+            return value.is_some_and(|v| audio_volume(Some(v.round().clamp(0.0, 100.0) as u8), false).is_some());
+        }
         let state = {
             let s = SHARED.lock().unwrap();
             if !(s.active && s.state.running) {
@@ -1803,7 +2051,7 @@ mod win {
             }
             s.state.clone()
         };
-        com();
+        let _com = com();
         let Some(session) = Manager::RequestAsync().and_then(|op| op.get()).ok().and_then(|m| find_session(&m)) else {
             return false;
         };
@@ -1831,14 +2079,13 @@ mod win {
             } else {
                 MediaPlaybackAutoRepeatMode::None
             })),
-            "volume" => set_spotify_volume(v),
             _ => false,
         };
         if !done {
             return false;
         }
         // Show these at once, as the Mac does; the session's events confirm them.
-        let optimistic = matches!(action, "seek" | "shuffle" | "repeat" | "volume");
+        let optimistic = matches!(action, "seek" | "shuffle" | "repeat");
         if optimistic {
             let state = {
                 let mut s = SHARED.lock().unwrap();
@@ -1850,7 +2097,7 @@ mod win {
                     }
                     "shuffle" => s.state.shuffle = v != 0.0,
                     "repeat" => s.state.repeat = v != 0.0,
-                    _ => s.state.volume = v.round().clamp(0.0, 100.0) as i32,
+                    _ => {}
                 }
                 s.state.clone()
             };

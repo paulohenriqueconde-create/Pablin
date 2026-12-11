@@ -41,7 +41,8 @@ impl Kind {
 #[derive(Debug, PartialEq)]
 pub enum WebhookEvent {
     Message(Message),
-    /// A valid delivery Coucou has no use for (receipts, reactions, a test ping…).
+    Read { chat: String, ids: Vec<String>, at: i64 },
+    /// A valid delivery Coucou has no use for (reactions, a test ping…).
     Ignored,
 }
 
@@ -83,26 +84,42 @@ pub fn parse_webhook(kind: Kind, body: &[u8], me: Option<&str>) -> Option<Webhoo
 /// `{"event":"message","device_id":"<own JID>","payload":{id, chat_id, from, from_name,
 /// sender_display_name, timestamp (RFC3339), is_from_me, body, image|video|audio|document|…}}`
 fn parse_gowa(json: &Value, me: Option<&str>) -> WebhookEvent {
-    if json.get("event").and_then(Value::as_str) != Some("message") {
-        return WebhookEvent::Ignored;
-    }
     let Some(p) = json.get("payload").filter(|p| p.is_object()) else { return WebhookEvent::Ignored };
+    match json.get("event").and_then(Value::as_str) {
+        Some("message.ack") => {
+            let Some(kind @ ("read" | "read-self")) = p.get("receipt_type").and_then(Value::as_str) else { return WebhookEvent::Ignored };
+            let from = p.get("from").and_then(Value::as_str).unwrap_or_default();
+            let device = json.get("device_id").and_then(Value::as_str);
+            if kind == "read" && !me.into_iter().chain(device).any(|account| model::same_user(account, from)) {
+                return WebhookEvent::Ignored;
+            }
+            let Some(chat) = text(p.get("chat_id")) else { return WebhookEvent::Ignored };
+            let Some(ids) = p.get("ids").and_then(Value::as_array) else { return WebhookEvent::Ignored };
+            let ids: Vec<_> = ids.iter().filter_map(|id| text(Some(id))).collect();
+            if ids.is_empty() { return WebhookEvent::Ignored }
+            let at = rfc3339_ms(json.get("timestamp").and_then(Value::as_str)).unwrap_or_else(now_ms);
+            return WebhookEvent::Read { chat, ids, at };
+        }
+        Some("message") => {}
+        _ => return WebhookEvent::Ignored,
+    }
     let (Some(id), Some(chat)) = (text(p.get("id")), text(p.get("chat_id"))) else { return WebhookEvent::Ignored };
     let from = text(p.get("from")).unwrap_or_else(|| chat.clone());
-    let body = p.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+    let body = p.get("body").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+        .or_else(|| gowa_caption(p)).unwrap_or("");
     let mine = me.map(str::to_string).or_else(|| text(json.get("device_id")));
-    let mut m = Message::new(&id, &chat, &from, &body, rfc3339_ms(p.get("timestamp").and_then(Value::as_str)).unwrap_or_else(now_ms));
+    let mut m = Message::new(&id, &chat, &from, body, rfc3339_ms(p.get("timestamp").and_then(Value::as_str)).unwrap_or_else(now_ms));
     m.sender_name = text(p.get("sender_display_name")).or_else(|| text(p.get("from_name"))).unwrap_or_default();
     m.media = gowa_media(p);
     m.from_me = p.get("is_from_me").and_then(Value::as_bool).unwrap_or(false);
-    m.mentions_me = model::is_group(&chat) && model::text_mentions(&body, mine.as_deref());
+    m.mentions_me = model::is_group(&chat) && model::text_mentions(body, mine.as_deref());
     WebhookEvent::Message(m)
 }
 
-/// GOWA puts each media under its own key; only the label matters to Coucou.
+/// GOWA may report media as a local path or as metadata when auto-download is off.
 pub fn gowa_media(p: &Value) -> Media {
     let has = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
-    if has("image") {
+    if has("image") || has("imageMessage") {
         Media::Image
     } else if has("video") || has("video_note") {
         Media::Video
@@ -110,7 +127,7 @@ pub fn gowa_media(p: &Value) -> Media {
         Media::Voice { seconds: None }
     } else if has("document") {
         Media::Document { name: text(p.get("document").and_then(|d| d.get("filename"))) }
-    } else if has("sticker") {
+    } else if has("sticker") || has("stickerMessage") {
         Media::Sticker
     } else if has("location") || has("live_location") {
         Media::Location
@@ -121,6 +138,11 @@ pub fn gowa_media(p: &Value) -> Media {
     } else {
         Media::None
     }
+}
+
+fn gowa_caption(p: &Value) -> Option<&str> {
+    ["image", "imageMessage", "sticker", "stickerMessage"].into_iter()
+        .find_map(|key| p.get(key)?.get("caption")?.as_str())
 }
 
 /// `{"event":"message.received"|"message.sent","sessionId","data":{id, from, to, chatId, author,
@@ -229,7 +251,7 @@ pub mod gowa {
     }
 
     /// `whatsapp rest` for "Start GOWA automatically": on this computer only, on the URL's port,
-    /// and media never downloaded (Coucou shows a label), so GOWA keeps no photo or voice note.
+    /// with automatic media downloads disabled. The island can still request a visible picture.
     pub fn launch_arguments(port: u16) -> Vec<String> {
         vec![
             "rest".into(),
@@ -267,11 +289,14 @@ pub mod gowa {
             .filter_map(|m| {
                 let id = m.get("id")?.as_str()?;
                 let chat = m.get("chat_jid")?.as_str()?;
-                let content = m.get("content").and_then(Value::as_str).unwrap_or("");
+                let media = stored_media(m.get("media_type").and_then(Value::as_str), text(m.get("filename")));
+                let caption = media.is_visual().then(|| m.get("caption").and_then(Value::as_str).or_else(|| gowa_caption(m))).flatten();
+                let content = m.get("content").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+                    .or(caption).unwrap_or("");
                 let sender = m.get("sender_jid").and_then(Value::as_str).unwrap_or(chat);
                 let mut msg = Message::new(id, chat, sender, content, rfc3339_ms(m.get("timestamp").and_then(Value::as_str)).unwrap_or(0));
                 msg.sender_name = text(m.get("sender_display_name")).unwrap_or_default();
-                msg.media = stored_media(m.get("media_type").and_then(Value::as_str), text(m.get("filename")));
+                msg.media = media;
                 msg.from_me = m.get("is_from_me").and_then(Value::as_bool).unwrap_or(false);
                 let group = model::is_group(chat);
                 msg.chat_name = if group { chat_name.clone() } else { None };
@@ -281,15 +306,21 @@ pub mod gowa {
             .collect()
     }
 
+    /// Some gateway versions expose an unread count alongside the stored history.
+    pub fn unread_count(data: &[u8]) -> Option<u32> {
+        let count = results(data)?.get("chat_info")?.get("unread_count")?.as_u64()?;
+        count.try_into().ok()
+    }
+
     /// `media_type` of a stored message: image|video|video_note|audio|document|sticker|call or "".
     pub fn stored_media(kind: Option<&str>, filename: Option<String>) -> Media {
         match kind.unwrap_or("") {
             "" => Media::None,
-            "image" => Media::Image,
+            "image" | "imageMessage" => Media::Image,
             "video" | "video_note" => Media::Video,
             "audio" => Media::Voice { seconds: None },
             "document" => Media::Document { name: filename },
-            "sticker" => Media::Sticker,
+            "sticker" | "stickerMessage" => Media::Sticker,
             _ => Media::Other,
         }
     }

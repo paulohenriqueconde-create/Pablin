@@ -13,9 +13,12 @@ import type { Bindings } from "./shortcuts";
 import { DEFAULT_OUTFIT, type Outfit } from "../mochi/wardrobe";
 import { pillColor } from "./pill-colors";
 import { Spotify, musicPlaying } from "./spotify";
+import type { DiscordPreferences } from "./discord";
+import type { LauncherPreferences } from "./launcher";
+import { GAME_MODE_OFF } from "./gamemode";
 
 export type AgentSource = "claudeCode" | "n8n" | "agent";
-export type PillBadge = "approval" | "finished" | "error";
+export type PillBadge = "approval" | "notice" | "finished" | "error";
 
 export interface AgentTask {
   id: string;
@@ -98,9 +101,20 @@ export interface IntegrationInfo {
 }
 
 export interface Settings {
+  discord: DiscordPreferences;
+  launcher: LauncherPreferences;
+  showSystemControls: boolean;
+  pulsoEnabled: boolean;
+  opensEnabled: boolean;
+  opensAutoAnswer: boolean;
+  opensExtension: string;
+  opensTechChannel: string;
+  gameModeQuiet: boolean;
   soundEnabled: boolean;
   soundVolume: number;
   autoCloseInterval: number;
+  compactToClockInterval: number;
+  clockToHiddenInterval: number;
   /** Hovering the island opens it all the way (off: hovering only peeks). */
   openOnHover: boolean;
   /** Open the island for a moment when any pill finishes or hits an error. */
@@ -109,6 +123,7 @@ export interface Settings {
   showClock: boolean;
   /** What the closed island shows at the top of the screen (see core/closed.ts). */
   closedIsland: string;
+  islandVerticalOffset: number;
   absenceInterval: number;
   /** Declared pills next to the main one (at most 4), in the order they were added. */
   activeIntegrations: string[];
@@ -174,14 +189,32 @@ export interface Settings {
   };
 }
 
+export const WINDOWS_ISLAND_TIMINGS = {
+  autoCloseInterval: 4,
+  compactToClockInterval: 8,
+  clockToHiddenInterval: 0,
+} as const;
+
 export const DEFAULT_SETTINGS: Settings = {
+  discord: { monitor: true, sound: true, alerts: true, markReadOnOpen: true },
+  launcher: { enabled: HOST_OS === "windows", shortcuts: [] },
+  showSystemControls: HOST_OS === "windows",
+  pulsoEnabled: false,
+  opensEnabled: false,
+  opensAutoAnswer: false,
+  opensExtension: "",
+  opensTechChannel: "",
+  gameModeQuiet: true,
   soundEnabled: true,
   soundVolume: 0.12,
-  autoCloseInterval: 15,
+  autoCloseInterval: HOST_OS === "windows" ? WINDOWS_ISLAND_TIMINGS.autoCloseInterval : 15,
+  compactToClockInterval: HOST_OS === "windows" ? WINDOWS_ISLAND_TIMINGS.compactToClockInterval : 60,
+  clockToHiddenInterval: WINDOWS_ISLAND_TIMINGS.clockToHiddenInterval,
   openOnHover: false,
   alertsFromAllPills: false,
   showClock: false,
   closedIsland: "mochi",
+  islandVerticalOffset: 0,
   absenceInterval: 180,
   activeIntegrations: [
     "integration_resend", "integration_n8n", "integration_vercel", "integration_github",
@@ -223,12 +256,12 @@ class AppState {
 
   stateOverride: BotStateName | null = null;
 
-  /** Cursor in logical screen pixels, origin top-left (like AppState.mousePosition). */
-  mouse = { x: 0, y: 0 };
   /** Cursor relative to the island's top-left corner. */
   mouseInIsland = { x: 0, y: 0 };
 
-  isPinned = false;
+  manualPin = false;
+  get isPinned(): boolean { return this.manualPin || this.pendingApproval !== null; }
+  set isPinned(on: boolean) { this.manualPin = on; }
   paused = false;
 
   uploadProgress = 0;
@@ -243,8 +276,9 @@ class AppState {
   searchResult: SearchResult | null = null;
   chatHistory: ChatMessage[] = [];
   pendingApproval: ApprovalInfo | null = null;
-  /** Requests waiting in line when another card is already up (Mac ApprovalQueue). */
+  /** Requests waiting for the current card or for the user to open their badge. */
   approvalQueue: ApprovalInfo[] = [];
+  whatsappComposing = false;
   /** The pill that was in front when the card came up; it comes back after. */
   focusBeforeApproval: string | null = null;
 
@@ -295,6 +329,26 @@ class AppState {
     for (const fn of this.listeners) fn();
   }
 
+  overviewPanel: OverviewPanel | null = null;
+  gameMode = GAME_MODE_OFF;
+
+  get muteGameNotifications(): boolean {
+    return this.gameMode.enabled && this.settings.gameModeQuiet;
+  }
+
+  get visibleOverviewPanel(): OverviewPanel | null {
+    if (this.os !== "windows" || this.mode !== "expanded" || this.view !== "overview" || this.showingPlanDetail) return null;
+    if (this.overviewPanel === "launcher" && !this.settings.launcher.enabled) return null;
+    if (this.overviewPanel === "system" && !this.settings.showSystemControls) return null;
+    if (this.overviewPanel === "pulso" && !this.settings.pulsoEnabled) return null;
+    if (this.overviewPanel === "opens" && !this.settings.opensEnabled) return null;
+    return this.overviewPanel;
+  }
+
+  get showingLauncher(): boolean {
+    return this.visibleOverviewPanel === "launcher";
+  }
+
   get focusTask(): AgentTask | null {
     return this.tasks.find((t) => t.id === this.focusId) ?? this.tasks[0] ?? null;
   }
@@ -316,6 +370,7 @@ class AppState {
     const t = this.tasks.find((x) => x.id === id);
     if (!t) return;
     this.focusId = id;
+    this.overviewPanel = null;
     this.showingPlanDetail = false;
     t.pillBadge = null;
     this.notify();
@@ -327,9 +382,22 @@ class AppState {
    */
   beginApproval(info: ApprovalInfo) {
     this.pendingApproval = info;
-    this.isPinned = true;
     if (this.focusBeforeApproval == null) this.focusBeforeApproval = this.focusId;
     this.setFocus(info.pillId);
+  }
+
+  openApprovalForPill(id: string): ApprovalInfo | null {
+    if (this.pendingApproval) {
+      if (this.pendingApproval.pillId !== id) return null;
+      this.setFocus(id);
+      return this.pendingApproval;
+    }
+    const index = this.approvalQueue.findIndex((req) => req.pillId === id);
+    if (index === -1) return null;
+    const [req] = this.approvalQueue.splice(index, 1);
+    this.beginApproval(req);
+    this.updateTask(id, req.questions ? "question" : "approval");
+    return req;
   }
 
   /**
@@ -340,12 +408,11 @@ class AppState {
     const req = this.pendingApproval;
     if (!req) return;
     this.pendingApproval = null;
-    this.isPinned = false;
     this.updateTask(req.pillId, "working");
     this.setPillBadge(req.pillId, null);
 
     // If another request is waiting in line, promote it next
-    const next = this.approvalQueue.shift();
+    const next = this.whatsappComposing ? undefined : this.approvalQueue.shift();
     if (next) {
       this.beginApproval(next);
       this.updateTask(next.pillId, next.questions ? "question" : "approval");
@@ -539,5 +606,7 @@ class AppState {
     return this.tasks.length === 0 ? "empty" : "overview";
   }
 }
+
+export type OverviewPanel = "launcher" | "system" | "pulso" | "opens" | "game" | "ponto";
 
 export const State = new AppState();

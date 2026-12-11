@@ -72,7 +72,7 @@ export const WAKE_STRIP_W = 240;
 export const WAKE_STRIP_H = 6;
 
 export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
-  overview: { height: 160, botX: 68, botY: null, botDiameter: 58, agentMode: "pills" },
+  overview: { height: 220, botX: 68, botY: null, botDiameter: 58, agentMode: "pills" },
   empty: { height: 160, botX: 70, botY: null, botDiameter: 62, agentMode: "none" },
   approval: { height: 160, botX: 62, botY: null, botDiameter: 56, agentMode: "column" },
   question: { height: 160, botX: 62, botY: null, botDiameter: 56, agentMode: "column" },
@@ -150,6 +150,7 @@ export function botPosition(
   view: IslandViewName,
   islandH: number,
   uploadProgress = 0,
+  cardBottomInset = 0,
 ): BotPlacement {
   switch (mode) {
     case "hidden":
@@ -169,10 +170,9 @@ export function botPosition(
       if (layout.botY != null) {
         return { cx: layout.botX, cy: layout.botY, diameter: layout.botDiameter, opacity: 1 };
       }
-      // Centre of the fixed 84 pt card (8 pt top inset + 34 pt header → content at y = 42)
+      // Content starts below the 8 px top inset and the 34 px header.
       const headerBottom = 42;
-      const cardH = 84;
-      const cy = headerBottom + (islandH - headerBottom - cardH) / 2 + cardH / 2;
+      const cy = (headerBottom + islandH - cardBottomInset) / 2;
       return { cx: layout.botX, cy, diameter: layout.botDiameter, opacity: 1 };
     }
   }

@@ -126,7 +126,13 @@ test("the words are translated", () => {
 
 // ── The pill (WhatsAppController.announce) ────────────────────────────────────
 
-const host = { reveals: 0, emotes: [], reveal() { this.reveals++; }, emote(name) { this.emotes.push(name); } };
+const host = {
+  reveals: 0,
+  emotes: [],
+  showNotificationPreview() { this.reveals++; },
+  dismissNotificationPreview() {},
+  emote(name) { this.emotes.push(name); },
+};
 registerWhatsAppHandlers(host);
 
 beforeEach(() => {
@@ -144,6 +150,7 @@ beforeEach(() => {
 });
 
 const pill = () => State.tasks.find((t) => t.id === WHATSAPP_ID);
+const messageEvent = (name, id) => ({ kind: "message", chat: name, id, name, sender: name, text: "Hello", media: { kind: "none" } });
 
 test("the pill is the Mac's, connected with nothing to enter", () => {
   const def = pillDefinition(WHATSAPP_ID);
@@ -154,19 +161,22 @@ test("the pill is the Mac's, connected with nothing to enter", () => {
 });
 
 test("a new message lights the pill with the chat's name only, and Mochi smiles once per burst", () => {
-  handlePillEvent(host, { kind: "message", name: "Marie" }, 10_000);
+  handlePillEvent(host, messageEvent("Marie", "m1"), 10_000);
   assert.equal(pill().state, "finished");
   assert.deepEqual(pill().steps, ["Marie"]);
   assert.equal(pill().pillBadge, "finished");
   assert.deepEqual(host.emotes, ["happy"]);
   assert.equal(host.reveals, 1);
-  handlePillEvent(host, { kind: "message", name: "Paul" }, 12_000);
+  handlePillEvent(host, messageEvent("Paul", "p1"), 12_000);
   assert.deepEqual(pill().steps, ["Paul"]);
   assert.deepEqual(host.emotes, ["happy"], "a burst is one reaction");
-  handlePillEvent(host, { kind: "message", name: "Paul" }, 20_000);
+  handlePillEvent(host, messageEvent("Paul", "p2"), 20_000);
   assert.deepEqual(host.emotes, ["happy", "happy"]);
   // Read: the badge goes.
-  emit("whatsapp-pill", { kind: "read" });
+  emit("whatsapp-pill", { kind: "read", chat: "Marie", ids: ["m1"], unread: 1 });
+  assert.deepEqual(pill().steps, ["Paul"]);
+  assert.equal(pill().pillBadge, "finished");
+  emit("whatsapp-pill", { kind: "read", chat: "Paul", ids: ["p1", "p2"], unread: 0 });
   assert.equal(pill().pillBadge, null);
   // Turned off: back to idle.
   emit("whatsapp-pill", { kind: "reset" });
@@ -176,11 +186,11 @@ test("a new message lights the pill with the chat's name only, and Mochi smiles 
 
 test("paused, or the pill on screen: no badge", () => {
   State.paused = true;
-  handlePillEvent(host, { kind: "message", name: "Marie" }, 100_000);
+  handlePillEvent(host, messageEvent("Marie", "m2"), 100_000);
   assert.equal(pill().state, "idle");
   State.paused = false;
   State.focusId = WHATSAPP_ID;
-  handlePillEvent(host, { kind: "message", name: "Marie" }, 200_000);
+  handlePillEvent(host, messageEvent("Marie", "m3"), 200_000);
   assert.equal(pill().state, "finished");
   assert.equal(pill().pillBadge ?? null, null);
 });
@@ -285,12 +295,17 @@ test("a conversation: its messages, a reply sent on Enter only, Escape back to t
   assert.equal(sends(), start);
   const enter = key(field, "Enter");
   assert.equal(enter.defaultPrevented, true);
-  await Promise.resolve();
-  assert.deepEqual(sent("whatsapp_send").slice(start), [{ chat: "33612345678@s.whatsapp.net", text: "On arrive" }]);
+  assert.equal(field.value, "");
+  assert.equal(c.el.find(".wa-bubble").at(-1).textContent, "On arrive");
+  const [invocation] = sent("whatsapp_send").slice(start);
+  assert.equal(invocation.chat, "33612345678@s.whatsapp.net");
+  assert.equal(invocation.text, "On arrive");
+  assert.match(invocation.clientMessageId, /^pending-/);
 
   // A send refused: the reason shows under the field, the draft stays.
   WhatsApp.view = { ...WhatsApp.view, sendError: { code: "tooLong" } };
-  c.sync();
+  await new Promise(setImmediate);
+  assert.equal(field.value, "On arrive");
   assert.match(c.el.find(".wa-note")[0].textContent, /Too long for one message/);
 
   // Escape: back to the list, not the island folding away.

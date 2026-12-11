@@ -82,7 +82,7 @@ let focusBeforeAlert: string | null = null;
 let alertPill: string | null = null;
 
 function showsAlert(pill: string, focused: boolean): boolean {
-  if (State.pendingApproval) return false;
+  if (State.whatsappComposing || State.pendingApproval) return false;
   if (focused) return true;
   if (!State.settings.alertsFromAllPills) return false;
   if (State.mode === "expanded" && !["overview", "finished", "error", "empty"].includes(State.view)) {
@@ -427,8 +427,8 @@ function handleHook(island: Island, payload: HookPayload) {
 
   // Requests of a turn that is over still in line are moot: released at once,
   // before the card below goes, so none of them can take its place.
-  if (TURN_OVER.has(name)) {
-    const moot = dropQueued((x) => x.pillId === agentId && x.sessionId === (payload.session_id ?? ""));
+  if (TURN_OVER.has(name) || name === "PostToolUse" || name === "PostToolUseFailure") {
+    const moot = dropQueued((x) => settledElsewhere(x, name, agentId, sessionId, payload.tool_name, payload.tool_input));
     for (const x of moot) if (x.requestId) void Bridge.approvalDecline(x.requestId);
   }
 
@@ -483,8 +483,11 @@ function handleHook(island: Island, payload: HookPayload) {
       if (isQuestion) {
         State.updateTask(agentId, "question");
         State.appendStep(agentId, stepLabel(tool, payload.tool_input ?? {}));
-        Sound.play("question");
-        surface("overview", true);
+        if (State.whatsappComposing) State.setPillBadge(agentId, "approval");
+        else {
+          Sound.play("question");
+          surface("overview", true);
+        }
       } else {
         State.updateTask(agentId, "working");
         State.appendStep(agentId, stepLabel(tool, payload.tool_input ?? {}));
@@ -516,15 +519,21 @@ function handleHook(island: Island, payload: HookPayload) {
     case "Notification": {
       const message = payload.message ?? "";
       const lower = message.toLowerCase();
+      const deferred = State.whatsappComposing && !!message;
+      if (deferred) {
+        ensurePill();
+        supersedeStop();
+        State.setPillBadge(agentId, "notice");
+      }
       if (lower.includes("rate limit") || lower.includes("limite d")) {
         supersedeStop();
         State.updateTask(agentId, "ratelimit");
-        Sound.play("rate");
+        if (!deferred) Sound.play("rate");
       } else if (message.endsWith("?")) {
         supersedeStop();
         State.updateTask(agentId, "question");
-        State.appendStep(agentId, message);
       }
+      if (deferred || message.endsWith("?")) State.appendStep(agentId, message);
       break;
     }
 
@@ -540,7 +549,7 @@ function handleHook(island: Island, payload: HookPayload) {
         const t = State.tasks.find((x) => x.id === agentId);
         if (t) t.finalLine = finalText;
       }
-      Sound.play("finish");
+      if (!State.whatsappComposing) Sound.play("finish");
       // A card waiting for an answer is never covered by another alert.
       if (showsAlert(agentId, focused)) surface("finished", true);
       else State.setPillBadge(agentId, "finished");
@@ -574,7 +583,7 @@ function handleHook(island: Island, payload: HookPayload) {
     case "StopFailure":
       supersedeStop();
       State.updateTask(agentId, "error");
-      Sound.play("error");
+      if (!State.whatsappComposing) Sound.play("error");
       if (showsAlert(agentId, focused)) surface("error", true);
       else State.setPillBadge(agentId, "error");
       break;
@@ -652,10 +661,9 @@ function handleHook(island: Island, payload: HookPayload) {
       // Coucou answers within 108 s or not at all; after that the terminal has
       // taken over and the card would be lying.
       armRequestTimeout(island, requestId);
-      Sound.play(view);
-      if (State.pendingApproval) {
-        // Another card is up: this one waits in line, its pill badged, and the
-        // card on screen stays as it is.
+      if (!State.whatsappComposing) Sound.play(view);
+      if (State.whatsappComposing || State.pendingApproval || State.approvalQueue.length > 0) {
+        // A visible badge lets the user open a deferred request when ready.
         State.approvalQueue.push(info);
         State.setPillBadge(agentId, "approval");
         if (requestId) void Bridge.approvalAck(requestId);

@@ -196,6 +196,8 @@ export function danceTransform(seconds: number, level: number, R: number) {
 
 export class BotEngine {
   isMini = false;
+  autonomousLook = false;
+  nervous = false;
   /** Solid body colour for mini bots / integration pills (null = Mochi gradient). */
   bodyColor: RGB | null = null;
   /**
@@ -269,8 +271,8 @@ export class BotEngine {
   private greetToken = 0;
   private lastAmbient = 0;
   private slapTimes: number[] = [];
-  private miniLookTarget = { x: 0, y: 0 };
-  private miniLookNextTime = 0;
+  private ambientLookTarget = { x: 0, y: 0 };
+  private ambientLookNextTime = 0;
 
   /** Fired when three slaps land inside 1.7 s (→ dizzy + confused view). */
   onDizzy: (() => void) | null = null;
@@ -347,9 +349,11 @@ export class BotEngine {
     }, 100);
   }
 
-  blink() {
+  blink(twice = false) {
     if (this.locks.has("open")) return;
-    this.anim("open", [[0.06, 70, Ease.inOut], [1, 130, Ease.out]]);
+    this.anim("open", twice
+      ? [[0.06, 70, Ease.inOut], [1, 130, Ease.out], [1, 30, Ease.lin], [0.06, 70, Ease.inOut], [1, 130, Ease.out]]
+      : [[0.06, 70, Ease.inOut], [1, 130, Ease.out]]);
   }
 
   squash() {
@@ -561,6 +565,13 @@ export class BotEngine {
     return !this.isMini && this.outfit !== "none" && this.outfitPresence > 0.05;
   }
 
+  /** Effects that still need the action canvas while the resting Mochi is CSS. */
+  get foregroundEffect(): boolean {
+    return this.particles.length > 0 || this.eyeOverride !== null || this.morph > 0.01 ||
+      this.tweens.has("morph") || this.tweens.has("roll") || this.tweens.has("ox") ||
+      this.tweens.has("oy") || this.tweens.has("sx") || this.tweens.has("sy");
+  }
+
   /** True while anything is still moving — lets the island stop its RAF loop. */
   get busy(): boolean {
     return (
@@ -629,17 +640,16 @@ export class BotEngine {
     if (this.state === "sleeping") { ty = 0; tp = -0.14; }
     if (this.state === "dizzy") { ty = Math.sin(t * 9) * 0.25; }
 
-    // Mini bots never follow the mouse — they wander.
-    if (this.isMini && !this.cfg.look && !this.cfg.scans && this.state !== "sleeping" && this.state !== "dizzy") {
-      if (n > this.miniLookNextTime) {
-        this.miniLookTarget = {
+    if ((this.isMini || this.autonomousLook) && !this.cfg.look && !this.cfg.scans && this.state !== "sleeping" && this.state !== "dizzy") {
+      if (n > this.ambientLookNextTime) {
+        this.ambientLookTarget = {
           x: -0.88 + Math.random() * 1.76,
           y: -0.55 + Math.random() * 1.0,
         };
-        this.miniLookNextTime = n + 0.5 + Math.random() * 1.5;
+        this.ambientLookNextTime = n + 0.5 + Math.random() * 1.5;
       }
-      ty = this.miniLookTarget.x * 0.62;
-      tp = this.miniLookTarget.y * 0.5;
+      ty = this.ambientLookTarget.x * 0.62;
+      tp = this.ambientLookTarget.y * 0.5;
     }
 
     this.tgYaw = ty;
@@ -681,8 +691,7 @@ export class BotEngine {
 
     if (n > this.nextBlink) {
       if (this.state !== "sleeping" && this.state !== "dizzy") {
-        this.blink();
-        if (Math.random() < 0.22) setTimeout(() => this.blink(), 230);
+        this.blink(Math.random() < 0.22);
       }
       this.nextBlink = n + 2.2 + Math.random() * 3.2;
     }
@@ -974,6 +983,14 @@ export class BotEngine {
       x.translate(ex, ey);
       x.scale(fx, fy);
       this.drawEyeShape(x, shape, ew, eh, sd, ink);
+      if (this.nervous) {
+        x.lineWidth = R * 0.16;
+        x.lineCap = "round";
+        x.beginPath();
+        x.moveTo(sd * ew * 1.05, -eh * 1.50);
+        x.lineTo(-sd * ew * 0.82, -eh * 0.92);
+        x.stroke();
+      }
       x.restore();
     }
     x.restore();

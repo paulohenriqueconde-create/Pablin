@@ -13,9 +13,22 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub discord: crate::discord::Preferences,
+    pub pulso_enabled: bool,
+    pub opens_enabled: bool,
+    pub opens_auto_answer: bool,
+    pub opens_extension: String,
+    pub opens_tech_channel: String,
+    pub game_mode_quiet: bool,
+    pub launcher: crate::launcher::Preferences,
     pub sound_enabled: bool,
     pub sound_volume: f64,
+    /// Seconds before the expanded island becomes compact. On Windows, 0 disables it.
     pub auto_close_interval: f64,
+    /// Windows: seconds before the compact island shows only the clock, or 0 to keep it compact.
+    pub compact_to_clock_interval: f64,
+    /// Windows: seconds before the clock is hidden, or 0 to keep it visible.
+    pub clock_to_hidden_interval: f64,
     /// Hovering the island opens it all the way, and it folds again shortly
     /// after the pointer leaves (the Mac's "Open on hover"). Off by default.
     pub open_on_hover: bool,
@@ -26,6 +39,9 @@ pub struct Settings {
     pub main_pill: String,
     /// "primary" = the main display, "cursor" = whichever display the mouse is on.
     pub screen: String,
+    /// Windows: distance below the display's top inset, in logical pixels.
+    pub island_vertical_offset: i32,
+    pub show_system_controls: bool,
     pub autostart: bool,
     pub hooks_installed: bool,
     /// Claude model used by the chat. Changeable in the settings window.
@@ -148,9 +164,19 @@ fn default_model() -> String {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            discord: crate::discord::Preferences::default(),
+            pulso_enabled: false,
+            opens_enabled: false,
+            opens_auto_answer: false,
+            opens_extension: String::new(),
+            opens_tech_channel: String::new(),
+            game_mode_quiet: true,
+            launcher: crate::launcher::Preferences::default(),
             sound_enabled: true,
             sound_volume: 0.12,
-            auto_close_interval: 15.0,
+            auto_close_interval: if cfg!(windows) { 4.0 } else { 15.0 },
+            compact_to_clock_interval: if cfg!(windows) { 8.0 } else { 60.0 },
+            clock_to_hidden_interval: 0.0,
             open_on_hover: false,
             alerts_from_all_pills: false,
             absence_interval: 180.0,
@@ -162,6 +188,8 @@ impl Default for Settings {
             ],
             main_pill: "integration_claude".into(),
             screen: "primary".into(),
+            island_vertical_offset: 0,
+            show_system_controls: cfg!(windows),
             autostart: false,
             hooks_installed: false,
             model: default_model(),
@@ -460,6 +488,8 @@ mod tests {
   "soundEnabled": false,
   "soundVolume": 0.5,
   "autoCloseInterval": 30.0,
+  "compactToClockInterval": 20.0,
+  "clockToHiddenInterval": 45.0,
   "openOnHover": true,
   "alertsFromAllPills": true,
   "absenceInterval": 60.0,
@@ -993,6 +1023,8 @@ mod tests {
                 "soundEnabled",
                 "soundVolume",
                 "autoCloseInterval",
+                "compactToClockInterval",
+                "clockToHiddenInterval",
                 "openOnHover",
                 "alertsFromAllPills",
                 "absenceInterval",

@@ -9,6 +9,7 @@
 // nothing at all.
 
 import type { AgentSource } from "./state";
+import { DISCORD_COLOR, DISCORD_ID } from "./discord";
 import { N_ } from "../i18n/i18n";
 
 export type PillCategory = "workspace" | "agent" | "ai" | "service";
@@ -146,6 +147,8 @@ export const PILL_CATALOG: readonly PillDefinition[] = [
   // linked and turned on in Settings → Integrations → WhatsApp, off until then.
   { id: "integration_whatsapp", name: "WhatsApp", color: "#25D366", category: "service",
     subtitle: N_("Integration"), source: "n8n", support: "yes", connect: none },
+  { id: DISCORD_ID, name: "Discord", color: DISCORD_COLOR, category: "service",
+    subtitle: N_("Integration"), source: "n8n", support: "windows", connect: none },
 ];
 
 /** The always-on pill unless the user picks another workspace tool. */

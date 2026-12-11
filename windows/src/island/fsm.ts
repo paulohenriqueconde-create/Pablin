@@ -1,7 +1,7 @@
 // Island open/close FSM — port of IslandStateMachine.swift.
 // No DOM, no Tauri: it only reports transitions.
 
-export type FsmState = "hidden" | "petit" | "home" | "coucou";
+export type FsmState = "hidden" | "clock" | "petit" | "home" | "coucou";
 
 export class IslandStateMachine {
   state: FsmState = "hidden";
@@ -19,16 +19,57 @@ export class IslandStateMachine {
   set homeToPetitDelay(seconds: number) {
     if (!Number.isFinite(seconds) || seconds < 0 || seconds === this.homeDelay) return;
     this.homeDelay = seconds;
-    if (this.state === "home" && this.homeCollapse != null) this.scheduleHomeCollapse();
+    if (this.state === "home" && (this.homeCollapse != null || (this.compactDelay !== null && !this.pointerInside))) {
+      this.scheduleHomeCollapse();
+    }
   }
-  /** petit → hidden delay, seconds. */
+  /** The legacy compact → closed delay used on platforms without a clock stage. */
   petitToHiddenDelay = 60;
+
+  configureClockStage(compactSeconds: number, clockSeconds: number) {
+    const compactChanged = this.compactDelay !== compactSeconds;
+    const clockChanged = this.clockDelay !== clockSeconds;
+    this.compactDelay = compactSeconds;
+    this.clockDelay = clockSeconds;
+    if (compactChanged && this.state === "petit" && !this.pointerInside) this.schedulePetitHide();
+    if (clockChanged && this.state === "clock") this.scheduleClockHide();
+  }
+
+  setCompactActivity(active: boolean) {
+    if (this.compactActivity === active) return;
+    this.compactActivity = active;
+    if (active) {
+      this.clear("petitHide");
+      if (this.state === "clock") this.reveal();
+    } else if (this.state === "petit" && !this.pointerInside) {
+      this.schedulePetitHide();
+    }
+  }
   /** coucou → petit once the greeting animation ends (no hover). */
   greetAutoCollapseDelay = 0.6;
   /** coucou → petit while the mouse hovers the greeting. */
   greetHoverCollapseDelay = 10;
-  /** An alert waiting for an answer stays open, even when the mouse leaves. */
+  /** Manual pin. Approval and card flows have independent protection. */
   pinned = false;
+  private flowProtected = false;
+
+  get protectedFromCollapse(): boolean {
+    return this.pinned || this.flowProtected;
+  }
+
+  setOpenProtection(manual: boolean, flow: boolean) {
+    const wasProtected = this.protectedFromCollapse;
+    this.pinned = manual;
+    this.flowProtected = flow;
+    if (wasProtected === this.protectedFromCollapse) return;
+    if (this.protectedFromCollapse) {
+      this.clear("homeCollapse");
+      this.clear("petitHide");
+    } else if (!this.pointerInside) {
+      if (this.state === "home") this.scheduleHomeCollapse();
+      if (this.state === "petit") this.schedulePetitHide();
+    }
+  }
   /**
    * Hovering opens the island all the way instead of peeking (Settings →
    * General → Open on hover, off by default), as IslandStateMachine.openOnHover.
@@ -51,8 +92,13 @@ export class IslandStateMachine {
   homeCollapseDueAt: number | null = null;
 
   private homeDelay = 15;
+  private compactDelay: number | null = null;
+  private compactActivity = false;
+  private clockDelay = 0;
+  private pointerInside = false;
   private byHover = false;
   private petitHide: number | null = null;
+  private clockHide: number | null = null;
   private homeCollapse: number | null = null;
   private greetCollapse: number | null = null;
   private hoverOpen: number | null = null;
@@ -65,18 +111,20 @@ export class IslandStateMachine {
   }
 
   mouseEntered() {
+    this.pointerInside = true;
     switch (this.state) {
       case "hidden":
+      case "clock":
         // The closed island only peeks: a PC has no notch, so the pointer
         // lands on it far more often than on a Mac's, on its way elsewhere.
         this.cancelTimers();
         this.transition("petit");
-        if (this.openOnHover && !this.pinned) this.scheduleHoverOpen();
+        if (this.openOnHover && !this.protectedFromCollapse) this.scheduleHoverOpen();
         break;
       case "petit":
         this.clear("petitHide");
         // Open on hover: once the pointer rests on the compact island.
-        if (this.openOnHover && !this.pinned) this.scheduleHoverOpen();
+        if (this.openOnHover && !this.protectedFromCollapse) this.scheduleHoverOpen();
         break;
       case "home":
         this.clear("homeCollapse");
@@ -88,9 +136,11 @@ export class IslandStateMachine {
   }
 
   mouseLeft() {
+    this.pointerInside = false;
     this.clear("hoverOpen");
     switch (this.state) {
       case "hidden":
+      case "clock":
         break;
       case "petit":
         this.schedulePetitHide();
@@ -107,7 +157,7 @@ export class IslandStateMachine {
 
   click() {
     this.byHover = false;
-    if (this.state !== "petit") return;
+    if (this.state !== "petit" && this.state !== "clock") return;
     this.cancelTimers();
     this.transition("home");
   }
@@ -120,7 +170,7 @@ export class IslandStateMachine {
 
   /** Non-alert work event: show compact from hidden. */
   reveal() {
-    if (this.state !== "hidden") return;
+    if (this.state !== "hidden" && this.state !== "clock") return;
     this.cancelTimers();
     this.transition("petit");
     this.schedulePetitHide();
@@ -131,10 +181,16 @@ export class IslandStateMachine {
    * any open island (normal auto-close) instead of folding once the pointer leaves.
    */
   userInteracted() {
-    if (!this.byHover) return;
+    const wasHoverOpened = this.byHover;
     this.byHover = false;
-    // The short countdown already running becomes the normal one.
-    if (this.state === "home" && this.homeCollapse != null) this.scheduleHomeCollapse();
+    if (this.state === "home" && ((wasHoverOpened && this.homeCollapse != null) ||
+        (this.compactDelay !== null && !this.pointerInside))) this.scheduleHomeCollapse();
+  }
+
+  outsideClick() {
+    if (this.compactDelay !== null && this.state === "home" && this.homeDelay === 0 && !this.protectedFromCollapse) {
+      this.forcePetit();
+    }
   }
 
   /** Alert or explicit request: open straight to expanded. */
@@ -142,6 +198,7 @@ export class IslandStateMachine {
     this.byHover = false;
     this.cancelTimers();
     this.transition("home");
+    if (this.compactDelay !== null && !this.pointerInside && this.homeCollapse == null) this.scheduleHomeCollapse();
   }
 
   /// Explicit close (OK button, Escape, an alert being answered).
@@ -149,11 +206,13 @@ export class IslandStateMachine {
     this.byHover = false;
     this.cancelTimers();
     this.transition("petit");
+    if (this.compactDelay !== null && !this.pointerInside && this.petitHide == null) this.schedulePetitHide();
   }
 
   forceHidden() {
     this.byHover = false;
     this.cancelTimers();
+    this.pointerInside = false;
     this.transition("hidden");
   }
 
@@ -163,23 +222,36 @@ export class IslandStateMachine {
     this.clear("petitHide");
     // A card folded away while it waits for an answer keeps the compact island
     // on screen, so it can be reopened (isHeldOpen on macOS).
-    if (this.pinned) return;
+    const seconds = this.compactDelay ?? this.petitToHiddenDelay;
+    if (this.protectedFromCollapse || this.compactActivity || seconds === 0) return;
     this.petitHide = window.setTimeout(() => {
       this.petitHide = null;
-      if (this.state === "petit" && !this.pinned) this.transition("hidden");
-    }, this.petitToHiddenDelay * 1000);
+      if (this.state === "petit" && !this.protectedFromCollapse && !this.compactActivity) {
+        this.transition(this.compactDelay === null ? "hidden" : "clock");
+      }
+    }, seconds * 1000);
+  }
+
+  private scheduleClockHide() {
+    this.clear("clockHide");
+    if (this.clockDelay === 0) return;
+    this.clockHide = window.setTimeout(() => {
+      this.clockHide = null;
+      if (this.state === "clock") this.transition("hidden");
+    }, this.clockDelay * 1000);
   }
 
   private scheduleHomeCollapse() {
     this.clear("homeCollapse");
-    if (this.pinned) return;
-    const ms = (this.byHover ? this.hoverCloseDelay : this.homeDelay) * 1000;
+    const seconds = this.compactDelay === null && this.byHover ? this.hoverCloseDelay : this.homeDelay;
+    if (this.protectedFromCollapse || (this.compactDelay !== null && seconds === 0)) return;
+    const ms = seconds * 1000;
     this.homeCollapseDueAt = performance.now() + ms;
     this.homeCollapse = window.setTimeout(() => {
       this.homeCollapse = null;
       this.homeCollapseDueAt = null;
       // An alert pinned while the countdown ran keeps the island open.
-      if (this.state === "home" && !this.pinned) {
+      if (this.state === "home" && !this.protectedFromCollapse) {
         this.byHover = false;
         this.transition("petit");
       }
@@ -190,7 +262,7 @@ export class IslandStateMachine {
     this.clear("hoverOpen");
     this.hoverOpen = window.setTimeout(() => {
       this.hoverOpen = null;
-      if (this.state !== "petit" || this.pinned || !this.openOnHover) return;
+      if (this.state !== "petit" || this.protectedFromCollapse || !this.openOnHover) return;
       this.cancelTimers();
       this.byHover = true;
       this.transition("home");
@@ -205,7 +277,7 @@ export class IslandStateMachine {
     }, delay * 1000);
   }
 
-  private clear(which: "petitHide" | "homeCollapse" | "greetCollapse" | "hoverOpen") {
+  private clear(which: "petitHide" | "clockHide" | "homeCollapse" | "greetCollapse" | "hoverOpen") {
     const id = this[which];
     if (id != null) window.clearTimeout(id);
     this[which] = null;
@@ -215,6 +287,7 @@ export class IslandStateMachine {
   cancelTimers() {
     this.clear("hoverOpen");
     this.clear("petitHide");
+    this.clear("clockHide");
     this.clear("homeCollapse");
     this.clear("greetCollapse");
   }
@@ -224,5 +297,6 @@ export class IslandStateMachine {
     const from = this.state;
     this.state = next;
     this.onTransition?.(from, next);
+    if (next === "clock" && this.state === "clock") this.scheduleClockHide();
   }
 }

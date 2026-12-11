@@ -10,24 +10,32 @@ import { t } from "../i18n/i18n";
 
 type Toggle = (on: boolean, onChange: (v: boolean) => void) => HTMLElement;
 
-/**
- * The relay block ("Away from home Wi-Fi") is hidden until a relay is ready to use: the code and its tests stay.
- * Testers who start Coucou with COUCOU_RELAY_SETTINGS=1 see it (docs/RELAY_DEPLOY.md), and so does anyone whose relay
- * is already on. Nothing else changes.
- */
-function relaySlot(makeToggle: Toggle, refreshPairing: () => void): HTMLElement {
-  const slot = h("div", {});
+function relaySlot(makeToggle: Toggle, changed: () => void, mounted: (el: HTMLElement) => boolean,
+  visible: () => boolean, register: (refresh: () => Promise<void>) => void): HTMLElement {
+  const slot = h("div");
   void Bridge.phoneRelayStatus().then((status) => {
-    if (status?.shown) slot.replaceWith(relayBlock(makeToggle, refreshPairing));
+    if (!mounted(slot) || !status?.shown) return;
+    const relay = relayBlock(makeToggle, changed, status, visible);
+    slot.replaceWith(relay.el);
+    register(relay.refresh);
   });
   return slot;
 }
 
-export function phoneSection(on: boolean, makeToggle: Toggle, settings: Settings): HTMLElement {
+export function phoneSection(
+  on: boolean,
+  makeToggle: Toggle,
+  settings: Settings,
+  visible: () => boolean,
+  signal: AbortSignal,
+) {
   const detail = h("div", {});
   const note = h("div", { class: "hint" });
   /** Where the pairing code is drawn, so showing it never hides the switches below. */
   const pairingBox = h("div", {});
+  let refreshRelay: (() => Promise<void>) | null = null;
+  let timer: number | null = null;
+  let reading = false;
 
   const showError = (message: string) => {
     note.textContent = t("Could not turn it on: {error}", { error: message });
@@ -55,11 +63,16 @@ export function phoneSection(on: boolean, makeToggle: Toggle, settings: Settings
 
   /** Draws what is below the switch from the link's state. */
   const draw = (status: PhoneLinkStatus | null) => {
+    if (signal.aborted) return;
+    refreshRelay = null;
     detail.replaceChildren();
     pairingBox.replaceChildren();
     note.textContent = "";
     if (status?.error) showError(status.error);
-    if (!status?.running) return;
+    if (!status?.running) {
+      sync();
+      return;
+    }
     const show = h("button", { text: t("Show pairing code") });
     show.addEventListener("click", () => void reveal(status, false));
     const address = status.host ? `${status.host}:${status.port}` : `:${status.port}`;
@@ -71,7 +84,8 @@ export function phoneSection(on: boolean, makeToggle: Toggle, settings: Settings
       h("div", { class: "hint", text: t("The phone connects to {address}", { address }) }),
       h("div", { class: "hint", text: t("If Windows asks about the firewall, allow Coucou on private networks. The phone and this computer must be on the same Wi-Fi.") }),
       h("div", { class: "hint", text: t("Your phone finds this computer again by itself when the network changes. It is announced on your local network only while this switch is on. Some hotspots and guest networks block this.") }),
-      relaySlot(makeToggle, () => void refreshPairing()),
+      relaySlot(makeToggle, () => void refreshPairing(), (slot) => !signal.aborted && detail.contains(slot),
+        canRead, (refresh) => { refreshRelay = refresh; }),
       detailsBlock(makeToggle),
       answersBlock(makeToggle),
       diffsBlock(makeToggle),
@@ -81,17 +95,38 @@ export function phoneSection(on: boolean, makeToggle: Toggle, settings: Settings
       servicesBlock(),
       chatBlock(makeToggle, settings),
     );
+    sync();
   };
 
-  /** Kept up to date while the window is open and the link is on; nothing runs otherwise. */
   const clients = h("div", { class: "hint" });
-  const watch = window.setInterval(() => {
-    if (!section.isConnected) return window.clearInterval(watch);
-    if (document.visibilityState !== "visible" || !clients.isConnected) return;
-    void Bridge.phoneLinkStatus().then((s) => {
-      if (s?.running) clients.textContent = t("Phones connected: {count}", { count: s.clients });
-    });
-  }, 5000);
+  const canRead = () => !signal.aborted && visible() && clients.isConnected;
+  function sync() {
+    if (!canRead()) {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      return;
+    }
+    if (timer !== null || reading) return;
+    timer = window.setTimeout(async () => {
+      timer = null;
+      if (!canRead()) return;
+      reading = true;
+      try {
+        await Promise.all([
+          Bridge.phoneLinkStatus().then((s) => {
+            if (canRead() && s?.running) clients.textContent = t("Phones connected: {count}", { count: s.clients });
+          }),
+          refreshRelay?.(),
+        ]);
+      } catch {
+        // Keep the last status displayed while the link is unavailable.
+      } finally {
+        reading = false;
+        sync();
+      }
+    }, 5_000);
+  }
+  signal.addEventListener("abort", sync, { once: true });
 
   const switchEl = makeToggle(on, (next) => {
     void (async () => {
@@ -119,7 +154,7 @@ export function phoneSection(on: boolean, makeToggle: Toggle, settings: Settings
     note,
     detail,
   );
-  return section;
+  return { section, sync };
 }
 
 /** What the status line says about the relay. */
@@ -141,12 +176,12 @@ export function relayStateText(state: PhoneRelayState): string {
  * enters the address and the access key and turns it on. The access key is write-only: it goes to the system keystore
  * and the window never gets it back. Rust re-reads the switch for every connection.
  */
-function relayBlock(makeToggle: Toggle, changed: () => void): HTMLElement {
+function relayBlock(makeToggle: Toggle, changed: () => void, initial: PhoneRelayStatus, visible: () => boolean) {
   const note = h("div", { class: "hint" });
   const state = h("div", { class: "hint" });
   const address = h("input", { type: "text", placeholder: "wss://", style: "width:100%", autocomplete: "off", spellcheck: "false" }) as HTMLInputElement;
   const access = h("input", { type: "password", style: "width:100%", autocomplete: "off", spellcheck: "false" }) as HTMLInputElement;
-  let current: PhoneRelayStatus = { enabled: false, url: "", hasAccess: false, state: "off", shown: true };
+  let current = initial;
 
   const show = (status: PhoneRelayStatus | null) => {
     if (!status) return;
@@ -189,15 +224,14 @@ function relayBlock(makeToggle: Toggle, changed: () => void): HTMLElement {
     })();
   });
 
-  void Bridge.phoneRelayStatus().then(show);
-  // Kept up to date while the window is open; nothing runs while it is hidden.
-  const watch = window.setInterval(() => {
-    if (!state.isConnected) return window.clearInterval(watch);
-    if (document.visibilityState !== "visible") return;
-    void Bridge.phoneRelayStatus().then(show);
-  }, 5000);
+  show(initial);
+  const refresh = async () => {
+    if (!current.enabled) return;
+    const status = await Bridge.phoneRelayStatus();
+    if (state.isConnected && visible()) show(status);
+  };
 
-  return h(
+  const el = h(
     "div",
     {},
     h("div", { class: "row" }, h("label", { text: t("Away from home Wi-Fi") }), switchEl),
@@ -210,6 +244,7 @@ function relayBlock(makeToggle: Toggle, changed: () => void): HTMLElement {
     state,
     note,
   );
+  return { el, refresh };
 }
 
 /**

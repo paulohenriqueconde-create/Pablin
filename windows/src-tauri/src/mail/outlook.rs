@@ -296,6 +296,7 @@ pub enum RunError {
     /// Outlook is not open (or is the new Outlook, which has no COM objects).
     NotRunning,
     /// Not on Windows.
+    #[cfg(not(windows))]
     Unsupported,
     Failed(String),
 }
@@ -304,6 +305,7 @@ impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RunError::NotRunning => write!(f, "Outlook is not open"),
+            #[cfg(not(windows))]
             RunError::Unsupported => write!(f, "Outlook is only reached on Windows"),
             RunError::Failed(e) => write!(f, "{e}"),
         }

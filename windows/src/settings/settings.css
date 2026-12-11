@@ -90,6 +90,35 @@ section > h2 {
   font-size: 12.5px;
 }
 
+.ponto-account-form:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+
+.launcher-settings-list,
+.launcher-editor:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+
+.launcher-settings-item {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+}
+
+.launcher-destination {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.launcher-icon-preview {
+  display: inline-flex;
+  align-items: center;
+}
+
 .spacer {
   flex: 1 1 auto;
 }
@@ -197,6 +226,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 input[type="number"],
 input[type="text"],
+input[type="email"],
 input[type="password"],
 select {
   font: 400 12.5px var(--font);
@@ -431,3 +461,11 @@ html[dir="rtl"] :is(.diff, .path, .keycap, input[type="password"], input[type="t
 /* Settings → Android phone: the pairing QR code (an SVG from Rust, black on white). */
 .qr { width: 220px; max-width: 100%; background: #fff; border-radius: 8px; padding: 4px; }
 .qr svg { display: block; width: 100%; height: auto; }
+.discord-shortcuts {
+  margin-top: 12px;
+}
+
+.discord-shortcut-input {
+  width: 140px;
+  font-variant-numeric: tabular-nums;
+}

@@ -5,16 +5,17 @@
 import { h, svg, clear, dot } from "./dom";
 import { ICONS } from "./icons";
 import { Ticker } from "./ticker";
-import { State, type AgentTask } from "../core/state";
+import { State, type AgentTask, type OverviewPanel } from "../core/state";
 import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
-import { createMiniBot, pruneMiniBots } from "../mochi/minibots";
+import { createMiniBot } from "../mochi/minibots";
+import { createServiceMochi, SERVICE_MOCHI_COLORS } from "../mochi/service-bots";
 import { buildPrompt } from "./chat";
 import { buildChoose, buildUpload, buildUploading } from "./upload";
 import { renderIntegrationCard, type IntegrationCardHooks } from "./integrations";
 import { highlightRow, listRows, openRow } from "./github";
 import { pillDefinition, sessionSubtitle } from "../core/pills";
 import {
-  PlanCard, buildPlanPill, claudePillVisible, codexPillVisible, planCardOpen, refreshCodexPlanUsage,
+  PlanCard, buildPlanPill, claudePillVisible, closePlanCard, codexPillVisible, planCardOpen, refreshCodexPlanUsage,
 } from "./usage";
 import { buildDiffCard } from "./diff";
 import { lastTextStep } from "../core/diff";
@@ -24,10 +25,18 @@ import { buildWardrobe } from "./wardrobe";
 import { buildUpdate } from "./update";
 import { buildWhatsNew } from "./whatsnew";
 import { buildLaunch } from "./launch";
-import { buildSpotifyCard, buildSpotifyPill, type SpotifyPillHost } from "./spotify";
-import { SPOTIFY_ID } from "../core/spotify";
+import { buildSpotifyCard } from "./spotify";
+import { SPOTIFY_ID, Spotify } from "../core/spotify";
 import { buildWhatsAppCard } from "./whatsapp";
-import { WHATSAPP_ID } from "../core/whatsapp";
+import { WHATSAPP_ID, WhatsApp } from "../core/whatsapp";
+import { DISCORD_COLOR, DISCORD_ID, Discord } from "../core/discord";
+import { buildDiscordCard } from "./discord";
+import { buildLauncher } from "./launcher";
+import { buildSystemControls } from "./system-controls";
+import { buildPulsoCard } from "./pulso";
+import { buildOpensCard } from "./opens";
+import { buildPontoCard } from "./ponto";
+import { buildGameModeCard } from "./gamemode";
 import { MAIL_ID } from "../core/mail";
 import { buildMailCard } from "./mail";
 import type { Outfit, OutfitSelection } from "../mochi/wardrobe";
@@ -36,6 +45,8 @@ import type { ViewCommand } from "../island/shortcuts";
 
 export interface ViewActions {
   setView(v: IslandViewName): void;
+  showOverviewPanel(panel: OverviewPanel): void;
+  setGameModeEnabled(enabled: boolean): Promise<void>;
   /** "Cancel" on a dropped file: forgets it and goes back home. */
   cancelDrop(): void;
   collapse(): void;
@@ -63,7 +74,7 @@ export interface ViewActions {
   /** The island takes the keyboard (a text field in a card) or gives it back. */
   keyboard(on: boolean): void;
   /** Something is being typed in a card: the island stays open until it is sent or cleared. */
-  holdOpen(on: boolean): void;
+  holdOpen(on: boolean, source?: "launch" | "spotify" | "opens" | "ponto" | "whatsapp"): void;
   /** A Claude Code session was started from the launch card: Mochi is pleased, the island folds. */
   launched(): void;
 }
@@ -71,6 +82,8 @@ export interface ViewActions {
 export interface ViewHost {
   el: HTMLElement;
   sync(): void;
+  /** Updates the mounted Game Mode gauges without refreshing other cards. */
+  syncGameMetrics?(): void;
   /** Called when the view becomes active, for views with a text field. */
   focus?(): void;
   /** Called every frame while the view is on screen. True = needs another frame. */
@@ -120,7 +133,10 @@ function stack(padLeft: number, padRight: number, ...children: Node[]): HTMLElem
 // ── Header ────────────────────────────────────────────────────────────────────
 
 export function buildHeader(actions: ViewActions): ViewHost {
-  const tabHome = h("button", { class: "tab", title: tl("Overview"), onclick: () => go("overview") }, svg(ICONS.house, 17));
+  const tabHome = h("button", { class: "tab", title: tl("Overview"), onclick: () => {
+    if (State.focusId === DISCORD_ID) openPill(State.mainPillId);
+    else go("overview");
+  } }, svg(ICONS.house, 17));
   const tabChat = h("button", { class: "tab", title: tl("Ask"), onclick: () => go("prompt") }, svg(ICONS.bubbleRound, 19));
   const tabDrop = h("button", { class: "tab", title: tl("Drop"), onclick: () => go("upload") }, svg(ICONS.plus, 16));
   // A new Claude Code session, in a project, from here (Mac: the terminal tab).
@@ -129,6 +145,31 @@ export function buildHeader(actions: ViewActions): ViewHost {
     { class: "tab", title: tl("New Claude Code session"), onclick: () => go("launch") },
     svg(ICONS.terminal, 17, { stroke: 1.7 }),
   );
+  const discordBadge = dot(DISCORD_COLOR, 5);
+  discordBadge.setAttribute("aria-hidden", "true");
+  const tabDiscord = h("button", {
+    class: "tab tab-discord", title: "Discord", onclick: () => openPill(DISCORD_ID),
+  }, svg(ICONS.discord, 17), discordBadge);
+  const tabLauncher = h("button", {
+    class: "tab tab-launcher", title: tl("Quick shortcuts"), "aria-label": tl("Quick shortcuts"),
+    onclick: () => { actions.blip(); actions.showOverviewPanel("launcher"); },
+  }, svg(ICONS.launcherGrid, 17, { stroke: 1.7 }));
+  const tabSystem = h("button", {
+    class: "tab tab-system", title: tl("Quick controls"), "aria-label": tl("Quick controls"),
+    onclick: () => { actions.blip(); actions.showOverviewPanel("system"); },
+  }, svg(ICONS.systemSliders, 17, { stroke: 1.7 }));
+  const tabPulso = h("button", {
+    class: "tab tab-pulso", title: "Pulso (WebRota)", "aria-label": "Pulso (WebRota)",
+    onclick: () => { actions.blip(); actions.showOverviewPanel("pulso"); },
+  }, svg(ICONS.radar, 17, { stroke: 1.7 }));
+  const tabOpens = h("button", {
+    class: "tab tab-opens", title: "Opens Manager", "aria-label": "Opens Manager",
+    onclick: () => { actions.blip(); actions.showOverviewPanel("opens"); },
+  }, svg(ICONS.headset, 17, { stroke: 1.7 }));
+  const tabGame = h("button", {
+    class: "tab tab-game", title: tl("Game Mode"), "aria-label": tl("Game Mode"),
+    onclick: () => { actions.blip(); actions.showOverviewPanel("game"); },
+  }, svg(ICONS.gamepad, 18, { stroke: 1.7 }));
 
   const gearBtn = h("button", { title: tl("Settings"), onclick: () => go("settings") }, svg(ICONS.gearLine, 18, { stroke: 1.6 }));
   const soundBtn = h("button", { title: tl("Mute"), onclick: () => actions.toggleSound() }, svg(ICONS.speakerLine, 18, { stroke: 1.6 }));
@@ -146,10 +187,16 @@ export function buildHeader(actions: ViewActions): ViewHost {
     actions.setView(v);
   }
 
+  function openPill(id: string) {
+    closePlanCard();
+    actions.setView("overview");
+    actions.setFocus(id);
+  }
+
   const el = h(
     "div",
     { id: "header" },
-    h("div", { class: "tabs" }, tabHome, tabChat, tabDrop, tabLaunch),
+    h("div", { class: "tabs" }, tabHome, tabChat, tabDrop, tabLaunch, tabDiscord, tabLauncher, tabSystem, tabPulso, tabOpens, tabGame),
     h("div", { class: "header-actions" }, planPills, gearBtn, soundBtn, closeBtn),
   );
   const headerActions = el.lastElementChild as HTMLElement;
@@ -158,7 +205,33 @@ export function buildHeader(actions: ViewActions): ViewHost {
     el,
     sync() {
       const v = State.view;
-      tabHome.classList.toggle("on", v === "overview" || v === "empty");
+      const discordEnabled = State.os === "windows" && State.settings.activeIntegrations.includes(DISCORD_ID);
+      const panel = State.visibleOverviewPanel;
+      const onLauncher = panel === "launcher";
+      const onSystem = panel === "system";
+      const onDiscord = discordEnabled && v === "overview" && State.focusId === DISCORD_ID && !planCardOpen() && !panel;
+      tabHome.classList.toggle("on", (v === "overview" || v === "empty") && !onDiscord && !panel);
+      tabLauncher.style.display = State.os === "windows" && State.settings.launcher.enabled ? "" : "none";
+      tabLauncher.classList.toggle("on", onLauncher);
+      tabLauncher.setAttribute("aria-pressed", String(onLauncher));
+      tabSystem.style.display = State.os === "windows" && State.settings.showSystemControls ? "" : "none";
+      tabSystem.classList.toggle("on", onSystem);
+      tabSystem.setAttribute("aria-pressed", String(onSystem));
+      tabPulso.style.display = State.os === "windows" && State.settings.pulsoEnabled ? "" : "none";
+      tabPulso.classList.toggle("on", panel === "pulso");
+      tabPulso.setAttribute("aria-pressed", String(panel === "pulso"));
+      tabOpens.style.display = State.os === "windows" && State.settings.opensEnabled ? "" : "none";
+      tabOpens.classList.toggle("on", panel === "opens");
+      tabOpens.setAttribute("aria-pressed", String(panel === "opens"));
+      tabGame.style.display = State.os === "windows" ? "" : "none";
+      tabGame.classList.toggle("on", panel === "game");
+      tabGame.setAttribute("aria-pressed", String(panel === "game"));
+      tabDiscord.classList.toggle("on", onDiscord);
+      tabDiscord.setAttribute("aria-pressed", String(onDiscord));
+      tabDiscord.style.display = discordEnabled ? "" : "none";
+      discordBadge.style.display = Discord.unread.size ? "" : "none";
+      tabDiscord.setAttribute("aria-label", Discord.unread.size
+        ? `Discord · ${t("{0} unread", { 0: Discord.unread.size })}` : "Discord");
       tabChat.classList.toggle("on", v === "prompt");
       tabDrop.classList.toggle("on", v === "upload");
       tabLaunch.classList.toggle("on", v === "launch");
@@ -215,21 +288,39 @@ function buildOverview(actions: ViewActions): ViewHost {
   );
   const left = card(null, leftBody, jump);
   const pills = h("div", { class: "pills" });
+  const pontoPill = h("button", {
+    class: "pill pill-ponto", type: "button", title: "Ponto Meu", "aria-label": "Ponto Meu",
+    onclick: () => { actions.blip(); actions.showOverviewPanel("ponto"); },
+  }, createServiceMochi("ponto", 22));
   const right = card(null, pills);
   // Opened from a plan pill in the header: stands in for the left card.
   const plan = new PlanCard();
   let planTimer: number | null = null;
-  // Spotify's card and pill are kept and updated in place: the progress bar
+  // Spotify's card is kept and updated in place: the progress bar
   // runs on, and a slider being dragged must not be rebuilt under the pointer.
-  const spotifyCard = buildSpotifyCard();
-  let spotifyPill: SpotifyPillHost | null = null;
+  const spotifyCard = buildSpotifyCard({
+    keyboard: (on) => actions.keyboard(on),
+    holdOpen: (on) => actions.holdOpen(on, "spotify"),
+    openSettings: () => void Bridge.openSettingsWindow("integrations"),
+  });
+  const launcher = buildLauncher(actions.collapse, () => void Bridge.openSettingsWindow("shortcuts"));
+  const system = buildSystemControls();
+  const pulso = buildPulsoCard(actions.keyboard, () => void Bridge.openSettingsWindow("integrations"));
+  const opens = buildOpensCard(actions.keyboard, (on) => actions.holdOpen(on, "opens"));
+  const game = buildGameModeCard(actions.setGameModeEnabled);
+  const ponto = buildPontoCard({
+    holdOpen: (on) => actions.holdOpen(on, "ponto"),
+    keyboard: actions.keyboard,
+  });
+  const panels = { launcher, system, pulso, opens, game, ponto };
   // WhatsApp's card too: its reply field keeps the draft and the keyboard while messages arrive.
   // Mail's card too (classic Outlook): the search field keeps its text and the keyboard.
   const mailCard = buildMailCard({ keyboard: (on) => actions.keyboard(on) });
+  const discordCard = buildDiscordCard(() => actions.openSettingsWindow());
   const whatsappCard = buildWhatsAppCard({
     openSettings: () => actions.openSettingsWindow(),
     keyboard: (on) => actions.keyboard(on),
-    holdOpen: (on) => actions.holdOpen(on),
+    holdOpen: (on) => actions.holdOpen(on, "whatsapp"),
   });
 
   const el = h("div", { class: "view overview" },
@@ -240,17 +331,20 @@ function buildOverview(actions: ViewActions): ViewHost {
   let pillIds = "";
   let detailOpen = false;
   let lastFocus: string | null = null;
-  let mode: "ticker" | "card" | "plan" | "diff" | "spotify" | "whatsapp" | "mail" | null = null;
+  let mode: "ticker" | "card" | "plan" | "diff" | "spotify" | "whatsapp" | "discord" | "mail" | OverviewPanel | null = null;
   let cardKey = "";
   /** The list row highlighted at the last sync, to scroll only when it moves. */
   let shownSelection: number | null = null;
 
-  // Leaving the overview or folding the island closes the diff, as on macOS.
+  // The overview is no longer synced after it closes, so stop capture on the state change.
   State.subscribe(() => {
+    if (State.visibleOverviewPanel !== "ponto" || State.paused) ponto.sync(false);
+    syncPlanTimer();
     if (activeDiffId != null && (State.view !== "overview" || State.mode !== "expanded")) {
       activeDiffId = null;
     }
   });
+  document.addEventListener("visibilitychange", syncPlanTimer);
   // Escape steps back out of the diff before it closes the island.
   window.addEventListener(
     "keydown",
@@ -280,16 +374,19 @@ function buildOverview(actions: ViewActions): ViewHost {
   };
 
   /** The countdowns move every 30 s while a card is open, and only then. */
-  function syncPlanTimer(open: boolean) {
-    const stop = () => {
-      if (planTimer != null) window.clearInterval(planTimer);
+  function syncPlanTimer() {
+    const visible = State.mode === "expanded" && State.view === "overview" &&
+      planCardOpen() && !State.paused && !document.hidden;
+    if (!visible) {
+      if (planTimer != null) window.clearTimeout(planTimer);
       planTimer = null;
-    };
-    if (!open) return stop();
+      return;
+    }
     if (planTimer != null) return;
-    planTimer = window.setInterval(() => {
-      if (planCardOpen() && State.mode === "expanded") State.notify();
-      else stop();
+    planTimer = window.setTimeout(() => {
+      planTimer = null;
+      if (State.mode === "expanded" && State.view === "overview" &&
+          planCardOpen() && !State.paused && !document.hidden) State.notify();
     }, 30_000);
   }
 
@@ -300,7 +397,9 @@ function buildOverview(actions: ViewActions): ViewHost {
       ticker.tick(nowMs);
       return ticker.animating;
     },
+    syncGameMetrics: game.syncMetrics,
     command(command) {
+      if (State.visibleOverviewPanel) return;
       if (command === "openSelection") {
         // Ctrl+O: what a click on the highlighted row does.
         if (mode !== "card" || State.cardSelection == null) return;
@@ -339,7 +438,7 @@ function buildOverview(actions: ViewActions): ViewHost {
         mode = null;
         cardKey = "";
       }
-      syncPlanTimer(planOpen);
+      syncPlanTimer();
 
       // A diff that has since been dropped (cap, expiry, session end) just closes.
       const diff = task && activeDiffId != null ? State.findDiff(task.id, activeDiffId) : null;
@@ -352,6 +451,19 @@ function buildOverview(actions: ViewActions): ViewHost {
           mode = "plan";
         }
         plan.sync();
+      } else if (State.visibleOverviewPanel) {
+        const panel = State.visibleOverviewPanel;
+        if (mode !== panel) {
+          clear(leftBody);
+          leftBody.append(panels[panel].el);
+          mode = panel;
+          cardKey = "";
+        }
+        if (panel === "launcher") launcher.sync();
+        if (panel === "pulso") pulso.sync();
+        if (panel === "opens") opens.syncPauseTimer();
+        if (panel === "game") game.sync();
+        if (panel === "ponto") ponto.sync(!State.paused);
       } else if (task && diff) {
         const key = `diff~${task.id}~${diff.id}`;
         if (key !== cardKey) {
@@ -405,6 +517,14 @@ function buildOverview(actions: ViewActions): ViewHost {
           cardKey = "";
         }
         mailCard.sync();
+      } else if (task?.id === DISCORD_ID) {
+        if (mode !== "discord") {
+          clear(leftBody);
+          leftBody.append(discordCard.el);
+          mode = "discord";
+          cardKey = "";
+        }
+        discordCard.sync();
       } else if (task && task.id === WHATSAPP_ID) {
         // Its own card in every state: not linked, no message, conversations, one open.
         if (mode !== "whatsapp") {
@@ -429,7 +549,7 @@ function buildOverview(actions: ViewActions): ViewHost {
         }
       }
 
-      jump.style.display = detailOpen || mode === "plan" || mode === "diff" ? "none" : "";
+      jump.style.display = detailOpen || mode === "plan" || mode === "diff" || State.visibleOverviewPanel ? "none" : "";
 
       // Ctrl+↓ Ctrl+↑ walk the open GitHub list (cardItemCount / cardSelection).
       const rows = mode === "card" ? listRows(leftBody) : [];
@@ -438,23 +558,29 @@ function buildOverview(actions: ViewActions): ViewHost {
       highlightRow(rows, State.cardSelection, State.cardSelection !== shownSelection);
       shownSelection = State.cardSelection;
 
-      const others = State.otherTasks.slice(0, 4);
-      const pillKey = others.map((t) => `${t.id}:${t.color}:${t.pillBadge ?? ""}`).join("|");
+      const others = State.otherTasks;
+      if (State.whatsappComposing || (!State.pendingApproval && State.approvalQueue.length > 0)) {
+        const priority = (task: AgentTask) => {
+          const badge = overviewPillBadge(task);
+          return badge === "approval" ? 2 : Number(!!badge);
+        };
+        others.sort((a, b) => priority(b) - priority(a));
+      }
+      const visiblePills = others.slice(0, 4);
+      const hasPonto = State.os === "windows";
+      pontoPill.setAttribute("aria-pressed", String(mode === "ponto"));
+      pills.classList.toggle("pills-with-ponto", hasPonto && visiblePills.length === 4);
+      const pillKey = JSON.stringify([hasPonto, language(), ...visiblePills.map((task) => [
+        task.id, task.name, task.color, overviewPillBadge(task),
+        task.id === WHATSAPP_ID ? WhatsApp.view.unread : null,
+        task.id === SPOTIFY_ID ? State.spotifyPlaying : null,
+      ])]);
       if (pillKey !== pillIds) {
         pillIds = pillKey;
         clear(pills);
-        spotifyPill = null;
-        for (const t of others) {
-          if (t.id === SPOTIFY_ID) {
-            spotifyPill = buildSpotifyPill(t, () => actions.setFocus(t.id));
-            pills.append(spotifyPill.el);
-          } else {
-            pills.append(buildPill(t, actions));
-          }
-        }
-        pruneMiniBots();
+        for (const t of visiblePills) pills.append(buildPill(t, actions));
+        if (hasPonto) pills.append(pontoPill);
       }
-      spotifyPill?.sync();
     },
   };
 }
@@ -473,46 +599,51 @@ export function hasSessionTicker(task: AgentTask): boolean {
   return isSession && (task.state !== "idle" || task.steps.length > 0);
 }
 
+function overviewPillBadge(task: AgentTask) {
+  if (State.approvalQueue.some((req) => req.pillId === task.id)) return "approval";
+  if (task.id === DISCORD_ID) return Discord.unread.size ? "finished" : null;
+  return task.pillBadge;
+}
+
 function buildPill(task: AgentTask, actions: ViewActions): HTMLElement {
-  const label = task.id === "integration_claude" ? pillDefinition(task.id)!.name : task.name;
-  const canvas = createMiniBot(task, 24);
+  const label = pillDefinition(task.id)?.name ?? task.name;
+  const unread = task.id === WHATSAPP_ID ? WhatsApp.view.unread : 0;
+  const playing = State.spotifyPlaying;
+  const service = task.id === SPOTIFY_ID ? "spotify" : task.id === WHATSAPP_ID ? "whatsapp" : null;
+  const color = service ? SERVICE_MOCHI_COLORS[service] : task.color;
+  const accessibleLabel = unread > 0 ? `${label} · ${t("{0} unread", { 0: unread })}`
+    : service === "spotify" && Spotify.state.track ? t(playing ? "Spotify is playing" : "Spotify is paused") : label;
+  const mochi = service ? createServiceMochi(service, 22, playing) : createMiniBot(task, 22);
   const pill = h(
-    "div",
-    { class: "pill", onclick: () => actions.setFocus(task.id) },
-    canvas,
-    h("span", { class: "lbl", text: label }),
+    "button",
+    { class: "pill", type: "button", title: accessibleLabel, "aria-label": accessibleLabel, onclick: () => actions.setFocus(task.id) },
+    mochi,
   );
-  pill.style.borderColor = `${task.color}24`;
+  pill.style.borderColor = `${color}24`;
   pill.addEventListener("mouseenter", () => {
-    pill.style.background = `${task.color}2e`;
-    pill.style.borderColor = `${task.color}8c`;
-    pill.style.boxShadow = `0 2px 10px ${task.color}59`;
-    (pill.querySelector(".lbl") as HTMLElement).style.color = lighten(task.color, 0.3);
+    pill.style.background = `${color}2e`;
+    pill.style.borderColor = `${color}8c`;
+    pill.style.boxShadow = `0 2px 10px ${color}59`;
   });
   pill.addEventListener("mouseleave", () => {
     pill.style.background = "";
-    pill.style.borderColor = `${task.color}24`;
+    pill.style.borderColor = `${color}24`;
     pill.style.boxShadow = "";
-    (pill.querySelector(".lbl") as HTMLElement).style.color = "";
   });
 
-  if (task.pillBadge) {
-    const colors = { approval: "#F5A524", finished: "#22C55E", error: "#F4505E" } as const;
-    const icons = { approval: ICONS.bang, finished: ICONS.check, error: ICONS.xmark } as const;
-    const inner = h("i", { style: `background:${colors[task.pillBadge]}` }, svg(icons[task.pillBadge], 6, { stroke: task.pillBadge === "finished" ? 3 : 0 }));
-    const badge = h("div", { class: "pill-badge" }, inner);
-    badge.style.boxShadow = `0 0 4px ${colors[task.pillBadge]}99`;
+  const pillBadge = overviewPillBadge(task);
+  if (unread > 0) {
+    pill.append(h("span", { class: "pill-unread-count", text: unread > 99 ? "99+" : String(unread), "aria-hidden": "true" }));
+  }
+  if (pillBadge && (unread === 0 || pillBadge !== "finished")) {
+    const colors = { approval: "#F5A524", notice: "#F5A524", finished: task.id === DISCORD_ID ? DISCORD_COLOR : "#22C55E", error: "#F4505E" } as const;
+    const icons = { approval: ICONS.bang, notice: ICONS.bang, finished: ICONS.check, error: ICONS.xmark } as const;
+    const inner = h("i", { style: `background:${colors[pillBadge]}` }, svg(icons[pillBadge], 6, { stroke: pillBadge === "finished" ? 3 : 0 }));
+    const badge = h("span", { class: "pill-badge", "aria-hidden": "true" }, inner);
+    badge.style.boxShadow = `0 0 4px ${colors[pillBadge]}99`;
     pill.append(badge);
   }
   return pill;
-}
-
-function lighten(hex: string, amount: number): string {
-  const v = parseInt(hex.replace("#", ""), 16);
-  const c = [(v >> 16) & 255, (v >> 8) & 255, v & 255].map((x) =>
-    Math.min(255, Math.round(x + amount * 255)),
-  );
-  return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
 // ── Empty ─────────────────────────────────────────────────────────────────────
@@ -793,6 +924,8 @@ function buildSettings(actions: ViewActions): ViewHost {
   const segButtons = [10, 15, 30].map((s) =>
     h("button", { onclick: () => actions.setAutoClose(s) }, `${s}s`),
   );
+  const autoCloseRow = h("div", { class: "settings-row" }, svg(ICONS.timer, 12), autoLabel,
+    h("div", { class: "seg" }, ...segButtons));
   const claudeBadge = h("span", { class: "status-badge" });
   const apiBadge = h("span", { class: "status-badge" });
 
@@ -800,13 +933,7 @@ function buildSettings(actions: ViewActions): ViewHost {
     "div",
     { class: "settings-rows" },
     h("div", { class: "settings-row" }, soundSwitch, h("span", { text: tl("Sound") }), volume),
-    h(
-      "div",
-      { class: "settings-row" },
-      svg(ICONS.timer, 12),
-      autoLabel,
-      h("div", { class: "seg" }, ...segButtons),
-    ),
+    autoCloseRow,
     h(
       "div",
       { class: "settings-row", style: "gap:14px" },
@@ -832,6 +959,7 @@ function buildSettings(actions: ViewActions): ViewHost {
       soundSwitch.classList.toggle("on", s.soundEnabled);
       volume.value = String(s.soundVolume);
       volume.style.opacity = s.soundEnabled ? "1" : "0.4";
+      autoCloseRow.style.display = State.os === "windows" ? "none" : "";
       autoLabel.textContent = t("Auto-close · {seconds}s", { seconds: Math.round(s.autoCloseInterval) });
       segButtons.forEach((b, i) => b.classList.toggle("on", s.autoCloseInterval === [10, 15, 30][i]));
       clear(claudeBadge);

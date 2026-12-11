@@ -1,9 +1,12 @@
 // Entry point: boot the bridge, wire the island, start the greeting.
 
 import "./style.css";
+import "./mochi/minibots.css";
+import "./views/ponto.css";
 import { Bridge, IS_TAURI, onEvent } from "./core/bridge";
 import { Sound } from "./core/sound";
 import { State, type Settings } from "./core/state";
+import type { GameModeSnapshot } from "./core/gamemode";
 import { Island } from "./island/island";
 import { registerHookHandlers } from "./island/hooks";
 import { registerPhoneLink } from "./island/phone-link";
@@ -12,7 +15,9 @@ import { registerShortcutHandlers } from "./island/shortcuts";
 import { registerVoiceHandlers } from "./island/voice";
 import { applySpotify, registerSpotifyHandlers } from "./island/spotify";
 import { registerWhatsAppHandlers } from "./island/whatsapp";
-import { SPOTIFY_ID } from "./core/spotify";
+import { registerDiscordHandlers } from "./island/discord";
+import { registerOpensCallHandlers } from "./island/opens";
+import { SPOTIFY_ID, Spotify, type CompactMedia } from "./core/spotify";
 import { Recap } from "./recap/recap";
 import { Updates } from "./island/update";
 import { WhatsNew } from "./whats-new/controller";
@@ -57,6 +62,7 @@ async function main() {
   // Rust shows the tray and its errors in the same language as the webview.
   void Bridge.setSystemLanguages(systemLanguages());
   island.applySettings();
+  void registerOpensCallHandlers();
   State.loadIntegrationTasks();
   if (boot && !boot.cursorPoll) island.followPageCursor();
   await island.desktop.init();
@@ -64,11 +70,27 @@ async function main() {
   await onEvent<{ x: number; y: number }>("cursor", ({ x, y }) => island.onCursor(x, y));
   await onEvent<boolean>("pointer-inside", (inside) => island.setPointerInside(inside));
   await onEvent<null>("closed-hover", () => island.wakeFromClosed());
+  if (State.os === "windows") {
+    await onEvent<null>("island-outside-click", () => island.fsm.outsideClick());
+    let receivedMediaEvent = false;
+    await onEvent<CompactMedia | null>("compact-media", (media) => {
+      receivedMediaEvent = true;
+      island.setCurrentMedia(media);
+    });
+    void Bridge.compactMedia().then((media) => {
+      if (!receivedMediaEvent) island.setCurrentMedia(media);
+    });
+    await onEvent<GameModeSnapshot>("game-mode-state", (snapshot) => island.applyGameMode(snapshot));
+    const gameMode = await Bridge.gameModeState();
+    if (gameMode) island.applyGameMode(gameMode);
+  }
 
   /** Pause has to reach Rust too, or the pollers keep calling out. */
   const setPaused = (on: boolean) => {
     if (State.paused === on) return;
     State.paused = on;
+    if (on && State.gameMode.enabled) void island.setGameModeEnabled(false).catch(() => {});
+    State.notify();
     void Bridge.setPaused(on);
   };
 
@@ -76,11 +98,11 @@ async function main() {
     switch (what) {
       case "settings":
         setPaused(false);
-        island.alert("settings");
+        island.alert("settings", true);
         break;
       case "open":
         setPaused(false);
-        island.alert(State.defaultView());
+        island.alert(State.defaultView(), true);
         break;
       case "recap":
         setPaused(false);
@@ -88,7 +110,7 @@ async function main() {
         break;
       case "wardrobe":
         setPaused(false);
-        island.alert("wardrobe");
+        island.alert("wardrobe", true);
         break;
       // "Update Coucou to X…", only in the menu while a new version is out.
       case "update":
@@ -165,11 +187,12 @@ async function main() {
   registerVoiceHandlers();
   registerSpotifyHandlers(island);
   registerWhatsAppHandlers(island);
+  registerDiscordHandlers(island);
   // New versions: Rust offers the card, the island opens it when nothing else waits.
   await Updates.register(island);
   // Rust may have read Spotify before this page listened: ask once.
   if (State.settings.activeIntegrations.includes(SPOTIFY_ID)) {
-    void Bridge.spotifyRefresh().then((s) => s && applySpotify(island, s));
+    void Bridge.spotifyRefresh(Spotify.artwork?.artUrl ?? null).then((s) => s && applySpotify(island, s));
   }
 
   // Monday recap: app start (greeting over), an agent starting work, waking up.

@@ -2,6 +2,7 @@
 // Notch and Mail in the app's language, whatever the accents and case.
 // Port of SettingsSearch.swift and SettingsSearchMatch.swift.
 
+import { HOST_OS } from "../core/pills";
 import { t } from "../i18n/i18n";
 import type { PageId } from "./shell";
 
@@ -104,7 +105,10 @@ export const SETTINGS_ENTRIES: SettingsSearchEntry[] = [
   // Notch → General
   { id: "general.demo", page: "general", title: "demo.groupbox.title", terms: [] },
   { id: "general.sound", page: "general", title: "Sound", terms: ["Enable sounds", "Volume", "Open sounds folder", "Reload sounds"] },
-  { id: "general.behavior", page: "general", title: "Behavior", terms: ["Open on hover", "Close after", "Hide after", "alerts.all-pills"] },
+  HOST_OS === "windows" ? {
+    id: "general.behavior", page: "general", title: "Island appearance and behavior",
+    terms: ["Open on hover", "Show clock in the island", "Expanded island to compact", "Compact island to clock (HH:mm)", "Clock to hidden"],
+  } : { id: "general.behavior", page: "general", title: "Behavior", terms: ["Open on hover", "Close after", "Hide after", "alerts.all-pills"] },
   { id: "general.display", page: "general", title: "Display", terms: ["Show Mochi on", "Screen with the notch", "Main screen (menu bar)", "Follow the mouse"] },
   { id: "general.vitals", page: "general", title: "vitals.title", terms: ["vitals.toggle"] },
   { id: "general.hotkey", page: "general", title: "Hotkey", terms: ["Show island with shortcut", "Shortcut"] },
@@ -135,16 +139,27 @@ export const SETTINGS_ENTRIES: SettingsSearchEntry[] = [
     page: "integrations",
     title: "Integrations",
     terms: [
-      "Stripe", "GitHub", "Vercel", "n8n", "Notion", "Resend", "Cal.com", "WhatsApp", "Spotify", "Crypto",
+      "Stripe", "GitHub", "Vercel", "n8n", "Notion", "Resend", "Cal.com", "WhatsApp", "Discord", "Spotify", "Crypto",
       "Linear", "X", "YouTube", "Figma", "OpenWeather", "Railway", "Supabase", "Hugging Face", "Sentry", "PostHog", "Twilio",
     ],
   },
+  ...(HOST_OS === "windows" ? [{
+    id: "integrations.opens", page: "integrations" as const, title: "Opens Manager",
+    terms: ["Show Opens in the island", "Authentication type", "JWT token", "Default extension (optional)", "Pause control", "Quick dial"],
+  }, {
+    id: "ponto.conta", page: "ponto" as const, title: "Ponto Meu",
+    terms: ["Conta do Ponto Meu", "Conectar conta", "E-mail", "Senha", "Registro de ponto"],
+  }] : []),
   { id: "phone.android", page: "phone", title: "phone.title", terms: ["phone.status", "phone.pairing", "phone.approvals"] },
   { id: "voice.wake", page: "voice", title: "«\u202FOK Coucou\u202F» — voice wake word", terms: ["Enable voice command", "Request permissions"] },
   { id: "voice.language", page: "voice", title: "Language", terms: ["voice.listen-language", "voice.language"] },
   { id: "voice.tts", page: "voice", title: "voice.tts-engine", terms: ["voice.tts-gender", "voice.tts-test"] },
   { id: "voice.history", page: "voice", title: "voice.history-title", terms: [] },
   { id: "shortcuts.global", page: "shortcuts", title: "shortcut.group.global", terms: [] },
+  ...(HOST_OS === "windows" ? [{
+    id: "shortcuts.launcher", page: "shortcuts" as const, title: "Quick shortcuts",
+    terms: ["Add shortcut", "Show quick shortcuts in the island"],
+  }] : []),
   { id: "shortcuts.island", page: "shortcuts", title: "shortcut.group.island", terms: [] },
 
   // Mail

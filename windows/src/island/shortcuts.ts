@@ -17,9 +17,10 @@ const CLAUDE_DESKTOP_ID = "agent_claude-desktop";
 
 /** What the shortcuts need from the island. */
 export interface ShortcutHost {
-  alert(view: IslandViewName): void;
+  alert(view: IslandViewName, requested?: boolean): void;
   setView(view: IslandViewName): void;
   collapse(): void;
+  setGameModeEnabled(enabled: boolean): Promise<void>;
   emote(name: BotEmoteName): void;
   setPinned(on: boolean): void;
   /** Gives the island the keyboard, so the in-island keys work (Mac: makeKey). */
@@ -42,27 +43,32 @@ function focusPill(host: ShortcutHost, id: string | null, open: boolean) {
   State.setFocus(id);
   State.cardSelection = null;
   Sound.play("blip");
-  if (open) host.alert("overview");
+  if (open) host.alert("overview", true);
   else host.setView("overview");
 }
 
 /** A global shortcut was pressed. `resume` lifts Pause, as the tray's Open does. */
 export function runGlobalShortcut(host: ShortcutHost, action: string, resume: () => void) {
   switch (action) {
+    case "toggleGameMode":
+      if (State.os !== "windows") break;
+      resume();
+      void host.setGameModeEnabled(!State.gameMode.enabled).catch(() => Sound.play("error"));
+      break;
     case "toggleIsland":
       if (State.mode === "expanded") {
         host.collapse();
       } else {
         resume();
         // A waiting card is what the island opens on (State.defaultView).
-        host.alert(State.defaultView());
+        host.alert(State.defaultView(), true);
         host.takeKeyboard();
       }
       break;
 
     case "openChat":
       resume();
-      host.alert("prompt");
+      host.alert("prompt", true);
       break;
 
     case "goToAlert": {
@@ -73,12 +79,12 @@ export function runGlobalShortcut(host: ShortcutHost, action: string, resume: ()
         // its card (permission or question) up. Nothing is answered from here.
         resume();
         State.setFocus(pending.pillId);
-        host.alert(pending.questions ? "question" : "approval");
+        host.alert(pending.questions ? "question" : "approval", true);
         host.takeKeyboard();
       } else if (asking) {
         resume();
         State.setFocus(asking.id);
-        host.alert("question");
+        host.alert("question", true);
         host.takeKeyboard();
       } else {
         // Nothing is waiting: Mochi says so.
@@ -176,9 +182,7 @@ export function runIslandKey(host: ShortcutHost, action: IslandKeyAction) {
       void Bridge.openSettingsWindow();
       break;
     case "pin":
-      // A permission card keeps the island pinned until it is answered.
-      if (State.pendingApproval) return;
-      host.setPinned(!State.isPinned);
+      host.setPinned(!State.manualPin);
       break;
   }
 }

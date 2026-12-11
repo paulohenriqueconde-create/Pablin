@@ -10,12 +10,12 @@ import {
   ISLAND_SHORTCUTS, SHORTCUTS, SHORTCUT_TEXT, activeKeys, displayKeys, duplicates, effective,
   recordPress, type Binding,
 } from "../core/shortcuts";
-import { DEFAULT_SETTINGS, type Settings } from "../core/state";
+import { DEFAULT_SETTINGS, WINDOWS_ISLAND_TIMINGS, type Settings } from "../core/state";
 import { closedIsland } from "../core/closed";
 import type { UpdateStatus } from "../core/update";
 import { SOUND_NAMES } from "../core/sound";
 import {
-  MAX_DECLARED, PILL_CATEGORIES, availablePills, chooseMainPill, isComingSoon, mainPillChoices,
+  HOST_OS, MAX_DECLARED, PILL_CATEGORIES, availablePills, chooseMainPill, isComingSoon, mainPillChoices,
   sanitizeDeclared, toggleDeclared, type PillDefinition,
 } from "../core/pills";
 import { h, clear } from "../views/dom";
@@ -25,8 +25,16 @@ import { claudeModelControl } from "./claude-models";
 import { agentsSection } from "./agents";
 import { phoneSection } from "./phone";
 import { whatsappSection } from "./whatsapp";
-import { WHATSAPP_ID } from "../core/whatsapp";
-import { updateRows, updatesListener } from "./updates";
+import { launcherSection } from "./launcher";
+import { pulsoSection } from "./pulso";
+import { opensSection } from "./opens";
+import { pontoSection } from "./ponto";
+import { spotifySettings } from "./spotify";
+import { SPOTIFY_ID } from "../core/spotify";
+import { WHATSAPP_ID, type WaSettingsView } from "../core/whatsapp";
+import { DISCORD_ID, discordDesktopLabel, discordStatusLabel, type DiscordPreferences, type DiscordStatus } from "../core/discord";
+import { discordShortcutFields } from "./discord-shortcuts";
+import { clearUpdatesListener, updateRows, updatesListener } from "./updates";
 import { colorDot } from "./colors";
 import { renderDiff, statusDot } from "./parts";
 import {
@@ -43,7 +51,6 @@ let version = "";
 
 const windowRoot = document.getElementById("hub")!;
 /** Where the Notch page being shown draws its sections. */
-let root: HTMLElement = windowRoot;
 let hub: { redraw(): void; current(): PageId } | null = null;
 
 async function save() {
@@ -250,11 +257,11 @@ function claudeSection(status: HookStatus): HTMLElement {
   }
 
   draw();
-  void onEvent<string | null>("pipe-error", (err) => {
+  pipeErrorListener = (err) => {
     if (!section.isConnected) return;
     status.relayError = err ?? null;
     redraw();
-  });
+  };
   return section;
 }
 
@@ -335,7 +342,7 @@ function planSection(status: HookStatus): HTMLElement {
       }),
       h("div", { class: "hint", text: PLAN_SETTINGS_TEXT.claudeCli }),
       h("div", { class: "row" }, h("label", { text: PLAN_SETTINGS_TEXT.showClaude }), sw),
-      h("div", { class: "row" }, h("label", { text: PLAN_SETTINGS_TEXT.showClaudeCompact }), swCompact),
+      HOST_OS !== "windows" ? h("div", { class: "row" }, h("label", { text: PLAN_SETTINGS_TEXT.showClaudeCompact }), swCompact) : null,
       h("div", { class: "row" },
         h("label", { text: t("Relay") }),
         statusDot(status.planRelayInstalled),
@@ -895,8 +902,7 @@ const INTEGRATIONS: IntegrationDef[] = [
     fields: [{ key: "notion-api-key", label: N_("Integration token"), placeholder: "ntn_…", secret: true }] },
   { id: "integration_calcom", name: "Cal.com", color: "#C9956A",
     fields: [{ key: "calcom-api-key", label: N_("API key"), placeholder: "cal_…", secret: true }] },
-  // Nothing to enter: Spotify is read from the OS (src-tauri/src/spotify.rs).
-  { id: "integration_spotify", name: "Spotify", color: "#1DB954", fields: [] },
+  { id: SPOTIFY_ID, name: "Spotify", color: "#1DB954", fields: [] },
 ];
 
 const MAX_ACTIVE = MAX_DECLARED;
@@ -909,7 +915,7 @@ function declaredChanged() {
   void save();
 }
 
-function integrationsSection(present: Record<string, boolean>): HTMLElement {
+function integrationsSection(present: Record<string, boolean>, signal: AbortSignal): HTMLElement {
   const note = h("div", { class: "hint" });
   const list = h("div", { style: "display:flex;flex-direction:column;gap:14px" });
 
@@ -967,14 +973,7 @@ function integrationsSection(present: Record<string, boolean>): HTMLElement {
     }
 
     if (def.hint) rows.append(h("div", { class: "hint", text: t(def.hint) }));
-    if (def.id === "integration_spotify") {
-      // As on the Mac's row: said only when there is no Spotify to launch.
-      const hint = h("div", { class: "hint", style: "padding-top:5px" });
-      rows.append(hint);
-      void Bridge.spotifyInstalled().then((ok) => {
-        hint.textContent = ok === false ? t("Not installed") : "";
-      });
-    }
+    if (def.id === SPOTIFY_ID) rows.append(spotifySettings(signal));
 
     list.append(
       h("div", { style: "display:flex;gap:12px;align-items:flex-start" },
@@ -995,7 +994,7 @@ function integrationsSection(present: Record<string, boolean>): HTMLElement {
 /** WhatsApp (experimental), under the other integrations: its pill is turned on from its own switch. */
 function whatsappSections(): HTMLElement[] {
   if (!availablePills().some((p) => p.id === WHATSAPP_ID)) return [];
-  return [whatsappSection({
+  const { section, apply } = whatsappSection({
     toggle,
     maxPills: MAX_ACTIVE,
     pillActive: () => settings.activeIntegrations.includes(WHATSAPP_ID),
@@ -1010,7 +1009,102 @@ function whatsappSections(): HTMLElement[] {
       }
       declaredChanged();
     },
-  })];
+  });
+  whatsappListener = (fresh) => {
+    if (section.isConnected) apply(fresh);
+  };
+  return [section];
+}
+
+function discordSections(): HTMLElement[] {
+  const def = availablePills().find((pill) => pill.id === DISCORD_ID);
+  if (!def) return [];
+
+  const label = t("Show Discord pill");
+  const active = toggle(false, () => {
+    const next = toggleDeclared(settings, DISCORD_ID);
+    if (!next) return draw();
+    settings.activeIntegrations = next;
+    declaredChanged();
+  }) as HTMLButtonElement;
+  active.setAttribute("aria-label", label);
+  const full = h("div", { class: "hint", text: t("Turn off another pill to make room for Discord ({max} at most).", { max: MAX_ACTIVE }) });
+  const statusText = h("span", { class: "hint", role: "status" });
+  const desktopText = h("span", { class: "hint" });
+  const desktop = statusDot(false);
+  const permit = h("button", { text: t("Allow notification access") });
+  const refresh = h("button", { text: t("Refresh"), onclick: () => void updateStatus(Bridge.discordStatus()) });
+  const open = h("button", { text: t("Open Discord"), onclick: () => void Bridge.discordOpen() });
+  const options = h("div");
+  type NotificationPreference = Exclude<keyof DiscordPreferences, "voiceShortcuts">;
+  const switches: [NotificationPreference, HTMLElement][] = [];
+  const shortcuts = discordShortcutFields(() => settings.discord, voiceShortcuts => {
+    settings.discord = { ...settings.discord, voiceShortcuts };
+    void save();
+  });
+  let status: DiscordStatus | null = null;
+  let request = 0;
+
+  function preference(key: NotificationPreference, text: string) {
+    const control = toggle(settings.discord[key], (on) => {
+      settings.discord = { ...settings.discord, [key]: on };
+      draw();
+      void save();
+    });
+    control.setAttribute("aria-label", text);
+    switches.push([key, control]);
+    return h("div", { class: "row" }, h("label", { text }), control);
+  }
+
+  options.append(
+    preference("monitor", t("Monitor Discord notifications")),
+    preference("sound", t("Play a sound for Discord notifications")),
+    preference("alerts", t("Show Discord alerts in the island")),
+    shortcuts.el,
+  );
+  const section = h("section", {},
+    h("h2", {}, colorDot(def, "", () => settings.pillColors, pickColor), h("span", { text: "Discord" })),
+    h("div", { class: "hint", text: t("Show Discord Desktop notification previews from Windows in the island.") }),
+    h("div", { class: "row" }, h("label", { text: label }), active),
+    full,
+    h("div", { class: "row" }, desktop, desktopText),
+    statusText,
+    h("div", { class: "row" }, open, refresh, permit),
+    options,
+  );
+
+  function draw() {
+    const on = settings.activeIntegrations.includes(DISCORD_ID);
+    setSwitch(active, on);
+    active.disabled = !on && settings.activeIntegrations.length >= MAX_ACTIVE;
+    full.hidden = !active.disabled;
+    options.hidden = !on;
+    for (const [key, control] of switches) setSwitch(control, settings.discord[key]);
+    shortcuts.sync();
+    desktopText.textContent = discordDesktopLabel(status);
+    statusText.textContent = status?.access === "allowed" ? "" : discordStatusLabel(status);
+    desktop.style.background = status === null ? "#f5a524" : status.running ? "#22c55e" : "#f4505e";
+    permit.hidden = !on || !settings.discord.monitor || status?.access === "allowed" || status?.access === "unavailable";
+    permit.textContent = status?.access === "denied" ? t("Open Windows notification privacy settings")
+      : t("Allow notification access");
+  }
+
+  async function updateStatus(response: Promise<DiscordStatus | null>) {
+    const current = ++request;
+    const next = await response;
+    if (current !== request) return;
+    status = next ?? { running: false, access: "unavailable" };
+    draw();
+  }
+
+  permit.addEventListener("click", () => {
+    if (status?.access === "denied") void Bridge.discordNotificationSettings();
+    else void updateStatus(Bridge.discordRequestAccess());
+  });
+  declaredViews.push(draw);
+  draw();
+  void updateStatus(Bridge.discordStatus());
+  return [section];
 }
 
 // ── General section ───────────────────────────────────────────────────────────
@@ -1020,6 +1114,95 @@ function whatsappSections(): HTMLElement[] {
  * elsewhere (the island's own settings change sound, volume and auto-close).
  */
 let generalSync: (() => void) | null = null;
+
+function windowsIslandBehavior(appearance: readonly HTMLElement[]) {
+  const fields = [
+    ["autoCloseInterval", "Expanded island to compact", 60],
+    ["compactToClockInterval", "Compact island to clock (HH:mm)", 120],
+    ["clockToHiddenInterval", "Clock to hidden", 120],
+  ] as const;
+  const controls = fields.map(([key, label, max]) => {
+    const normalize = (value: number) => Number.isFinite(value)
+      ? Math.max(0, Math.min(max, Math.round(value))) : WINDOWS_ISLAND_TIMINGS[key];
+    const input = h("input", {
+      id: `island-timing-${key}`, type: "number", min: 0, max, step: 1, style: "width:72px",
+      "aria-describedby": "island-timing-hint",
+    });
+    const paint = () => { input.value = String(normalize(settings[key])); };
+    paint();
+    input.addEventListener("change", () => {
+      const next = normalize(input.valueAsNumber);
+      if (Number.isFinite(input.valueAsNumber) && settings[key] !== next) {
+        settings[key] = next;
+        void save();
+      }
+      paint();
+    });
+    input.addEventListener("blur", paint);
+    const row = h("div", { class: "row" }, h("label", { for: input.id, text: t(label) }), input);
+    return { input, paint, row };
+  });
+  const sync = () => {
+    for (const { input, paint } of controls) {
+      if (document.activeElement !== input) paint();
+    }
+  };
+  const reset = h("button", {
+    type: "button", text: t("Reset to defaults"), onclick: () => {
+      Object.assign(settings, WINDOWS_ISLAND_TIMINGS);
+      for (const { paint } of controls) paint();
+      void save();
+    },
+  });
+  const el = h("section", { "aria-labelledby": "island-behavior-title", "data-anchor": "general.behavior" },
+    h("h2", { id: "island-behavior-title", text: t("Island appearance and behavior") }),
+    ...appearance,
+    h("p", { id: "island-timing-hint", class: "hint", text: t("Set each delay in seconds. Use 0 (Never) to disable that transition.") }),
+    ...controls.map(({ row }) => row),
+    h("div", { class: "row" }, reset),
+  );
+  return { el, sync };
+}
+
+function legacyIslandBehavior() {
+  const autoClose = h("input", {
+    id: "island-auto-close", type: "number", min: "5", max: "120", step: "1", style: "width:72px",
+    value: String(Math.round(settings.autoCloseInterval)),
+  });
+  autoClose.addEventListener("change", () => {
+    settings.autoCloseInterval = Math.max(5, Math.min(120, Number(autoClose.value) || 15));
+    autoClose.value = String(settings.autoCloseInterval);
+    void save();
+  });
+  const sync = () => {
+    if (document.activeElement !== autoClose) autoClose.value = String(Math.round(settings.autoCloseInterval));
+  };
+  autoClose.addEventListener("blur", sync);
+
+  const closed = h("select", { id: "closed-island-style" },
+    h("option", { value: "mochi", text: t("Mochi, as on a Mac without a notch") }),
+    h("option", { value: "time", text: t("The time") }),
+    h("option", { value: "datetime", text: t("The date and the time") }),
+    h("option", { value: "claude", text: t("Claude usage") }),
+    h("option", { value: "music", text: t("What's playing") }),
+    h("option", { value: "empty", text: t("Nothing, just the island") }),
+    h("option", { value: "hidden", text: t("Hide the island") }),
+  );
+  closed.value = closedIsland(settings.closedIsland);
+  closed.addEventListener("change", () => {
+    settings.closedIsland = closed.value;
+    void save();
+  });
+  const rows = [
+    h("div", { class: "row" }, h("label", { for: closed.id, text: t("Closed island shows") }), closed),
+    h("div", { class: "hint", text: t("A PC has no notch: once closed, a small island stays at the top of the screen. Hover it to bring Coucou back. Hidden, move the pointer to the very top of the screen.") }),
+    h("div", { class: "row" },
+      h("label", { for: autoClose.id, text: t("Auto-close") }), autoClose,
+      h("span", { class: "hint", text: t("seconds after you leave the island") }),
+    ),
+  ];
+  return { rows, sync };
+}
 
 function generalSection(): HTMLElement {
   const volume = h("input", {
@@ -1045,31 +1228,15 @@ function generalSection(): HTMLElement {
     onclick: () => void Bridge.reloadSounds().then(() => window.setTimeout(countCustom, 300)),
   });
 
-  const autoClose = h("input", {
-    type: "number", min: "5", max: "120", step: "1",
-    value: String(Math.round(settings.autoCloseInterval)),
-    style: "width:72px",
+  const clampOffset = (n: number) => Math.max(0, Math.min(120, Math.round(n) || 0));
+  const offsetLabel = t("Distance from the top (px)");
+  const offset = h("input", {
+    id: "island-vertical-offset", type: "number", min: "0", max: "120", step: "1",
+    value: String(clampOffset(settings.islandVerticalOffset)), style: "width:72px",
   }) as HTMLInputElement;
-  autoClose.addEventListener("change", () => {
-    settings.autoCloseInterval = Math.max(5, Math.min(120, Number(autoClose.value) || 15));
-    autoClose.value = String(settings.autoCloseInterval);
-    void save();
-  });
-
-  // The closed island (core/closed.ts): what stays at the top of the screen.
-  const closed = h("select", {}) as HTMLSelectElement;
-  closed.append(
-    h("option", { value: "mochi", text: t("Mochi, as on a Mac without a notch") }),
-    h("option", { value: "time", text: t("The time") }),
-    h("option", { value: "datetime", text: t("The date and the time") }),
-    h("option", { value: "claude", text: t("Claude usage") }),
-    h("option", { value: "music", text: t("What's playing") }),
-    h("option", { value: "empty", text: t("Nothing, just the island") }),
-    h("option", { value: "hidden", text: t("Hide the island") }),
-  );
-  closed.value = closedIsland(settings.closedIsland);
-  closed.addEventListener("change", () => {
-    settings.closedIsland = closed.value;
+  offset.addEventListener("change", () => {
+    settings.islandVerticalOffset = clampOffset(offset.valueAsNumber);
+    offset.value = String(settings.islandVerticalOffset);
     void save();
   });
 
@@ -1101,19 +1268,41 @@ function generalSection(): HTMLElement {
 
   const sound = toggle(settings.soundEnabled, (v) => { settings.soundEnabled = v; void save(); });
   const openOnHover = toggle(settings.openOnHover, (v) => { settings.openOnHover = v; void save(); });
+  const showClock = toggle(settings.showClock, (v) => { settings.showClock = v; void save(); });
+  openOnHover.id = "island-open-on-hover";
+  showClock.id = "island-show-compact-clock";
+  const hoverRows = [
+    h("div", { class: "row" }, h("label", { for: openOnHover.id, text: t("Open on hover") }), openOnHover),
+    h("div", { class: "hint", text: t("Hovering the island opens it; it folds again shortly after the pointer leaves. Click inside to keep it open.") }),
+  ];
+  const clockRows = [
+    h("div", { class: "row" }, h("label", { for: showClock.id, text: t("Show clock in the island") }), showClock),
+    h("div", { class: "hint", text: t("The date and the time in the middle of the island when it is compact.") }),
+  ];
+  const windowsBehavior = HOST_OS === "windows" ? windowsIslandBehavior([...hoverRows, ...clockRows]) : null;
+  const legacyBehavior = windowsBehavior ? null : legacyIslandBehavior();
+  const systemControlsLabel = t("Show quick controls in the island");
+  const systemControls = toggle(settings.showSystemControls, (v) => {
+    settings.showSystemControls = v;
+    setSwitch(systemControls, v);
+    void save();
+  });
+  systemControls.setAttribute("aria-label", systemControlsLabel);
+  setSwitch(systemControls, settings.showSystemControls);
   const autostart = toggle(settings.autostart, (v) => { settings.autostart = v; void save(); });
   generalSync = () => {
     setSwitch(sound, settings.soundEnabled);
     setSwitch(openOnHover, settings.openOnHover);
+    setSwitch(showClock, settings.showClock);
+    setSwitch(systemControls, settings.showSystemControls);
     setSwitch(autostart, settings.autostart);
     // A field being edited keeps what is in it; it catches up when it is left.
     if (document.activeElement !== volume) volume.value = String(settings.soundVolume);
-    if (document.activeElement !== autoClose) {
-      autoClose.value = String(Math.round(settings.autoCloseInterval));
-    }
+    windowsBehavior?.sync();
+    legacyBehavior?.sync();
+    if (document.activeElement !== offset) offset.value = String(clampOffset(settings.islandVerticalOffset));
   };
   volume.addEventListener("blur", () => generalSync?.());
-  autoClose.addEventListener("blur", () => generalSync?.());
 
   return h(
     "section",
@@ -1126,31 +1315,17 @@ function generalSection(): HTMLElement {
     ),
     h("div", { class: "row" }, soundsFolder, reloadSounds, customCount),
     h("div", { class: "hint", text: t("Drop a file named like one of Mochi's sounds (finish.wav, approval.mp3, greet.m4a…) in the sounds folder to replace it, then Reload.") }),
-    h("div", { class: "row" },
-      h("label", { text: t("Open on hover") }),
-      openOnHover,
-    ),
-    h("div", { class: "hint", text: t("Hovering the island opens it; it folds again shortly after the pointer leaves. Click inside to keep it open.") }),
+    ...(windowsBehavior ? [windowsBehavior.el] : hoverRows),
     h("div", { class: "row" },
       h("label", { text: t("Open for every pill’s alerts") }),
       toggle(settings.alertsFromAllPills, (v) => { settings.alertsFromAllPills = v; void save(); }),
     ),
     h("div", { class: "hint", text: t("When a pill other than the one shown finishes or hits an error, the notch shows it for a moment, then the pill you had comes back.") }),
-    h("div", { class: "row" },
-      h("label", { text: t("Show clock in the island") }),
-      toggle(settings.showClock, (v) => { settings.showClock = v; void save(); }),
-    ),
-    h("div", { class: "hint", text: t("The date and the time in the middle of the island when it is compact.") }),
-    h("div", { class: "row" },
-      h("label", { text: t("Closed island shows") }),
-      closed,
-    ),
-    h("div", { class: "hint", text: t("A PC has no notch: once closed, a small island stays at the top of the screen. Hover it to bring Coucou back. Hidden, move the pointer to the very top of the screen.") }),
-    h("div", { class: "row" },
-      h("label", { text: t("Auto-close") }),
-      autoClose,
-      h("span", { class: "hint", text: t("seconds after you leave the island") }),
-    ),
+    ...(legacyBehavior ? [...clockRows, ...legacyBehavior.rows] : [
+      h("div", { class: "row" }, h("label", { for: offset.id, text: offsetLabel }), offset),
+      h("div", { class: "hint", text: t("Move the island down to leave room for browser tabs. Try 34 px.") }),
+      h("div", { class: "row" }, h("label", { text: systemControlsLabel }), systemControls),
+    ]),
     h("div", { class: "row" },
       h("label", { text: t("Island lives on") }),
       screen,
@@ -1447,6 +1622,18 @@ function recapRows(): HTMLElement[] {
 
 /** The shortcuts section on screen, told about the events listened to once in main. */
 let shortcutsListener: { report(fresh: ShortcutsReport): void; settingsChanged(): void } | null = null;
+let pipeErrorListener: ((error: string | null) => void) | null = null;
+let whatsappListener: ((view: WaSettingsView) => void) | null = null;
+
+function clearPageBindings() {
+  declaredViews.length = 0;
+  localRedraw = null;
+  shortcutsListener = null;
+  generalSync = null;
+  pipeErrorListener = null;
+  whatsappListener = null;
+  clearUpdatesListener();
+}
 
 /**
  * Shows the language Settings asks for. A change redraws the window in place,
@@ -1471,13 +1658,19 @@ async function main() {
   }
   setLanguage(resolveLanguage(settings.language, systemLanguages()));
   applyDirection();
+  void onEvent<string | null>("pipe-error", (error) => pipeErrorListener?.(error));
+  void onEvent<WaSettingsView>("whatsapp-settings", (fresh) => whatsappListener?.(fresh));
   hub = await startHub(windowRoot, {
     version,
     flowPages: FLOW_PAGE_RENDERERS,
-    renderNotch: async (page, container) => {
-      notchPage = page;
-      root = container;
-      await render();
+    renderNotch: async (page, container, ctx) => {
+      const lifetime = new AbortController();
+      ctx.onLeave = () => {
+        if (lifetime.signal.aborted) return;
+        lifetime.abort();
+        clearPageBindings();
+      };
+      await render(page, container, ctx, lifetime.signal);
     },
   });
   onLanguageChange(() => {
@@ -1499,11 +1692,14 @@ async function main() {
   });
 }
 
-/** The Notch page being shown. */
-let notchPage: PageId = "general";
-
 /** Reads what the sections of the Notch page show and draws them. */
-async function render() {
+async function render(notchPage: PageId, root: HTMLElement, ctx: HubContext, signal: AbortSignal) {
+  if (notchPage === "phone") {
+    const { section, sync } = phoneSection(settings.phoneLink ?? false, toggle, settings, () => ctx.visible, signal);
+    ctx.onVisibilityChanged = sync;
+    root.append(section);
+    return;
+  }
   const status = (await Bridge.hooksStatus()) ?? {
     installed: false, planRelayInstalled: false, settingsPath: "", hookPath: "", hookReady: false,
   };
@@ -1542,19 +1738,71 @@ async function render() {
   }
   const customKey = (await Bridge.secretPresent(CUSTOM_SERVER_KEY)) ?? false;
 
-  declaredViews.length = 0;
-  localRedraw = null;
-  shortcutsListener = null;
-  generalSync = null;
+  if (signal.aborted) return;
   clear(root);
   const sections: Partial<Record<PageId, () => HTMLElement[]>> = {
     general: () => [generalSection()],
     pills: () => [activePillsSection(connected)],
     agents: () => [claudeSection(status), agentsSection(agents), planSection(status)],
     chat: () => [subscriptionsSection(), apiSection(hasKey, claudeRelay), chatProvidersSection(chatKeys, keyChanged), localSection(customKey)],
-    integrations: () => [integrationsSection(present), ...whatsappSections()],
-    phone: () => [phoneSection(settings.phoneLink ?? false, toggle, settings)],
-    shortcuts: () => [shortcutsSection(shortcutReport)],
+    integrations: () => {
+      const sections = [integrationsSection(present, signal), ...whatsappSections(), ...discordSections()];
+      if (HOST_OS === "windows") {
+        const { section, sync } = pulsoSection({
+          enabled: () => settings.pulsoEnabled,
+          setEnabled: (enabled) => {
+            settings.pulsoEnabled = enabled;
+            void save();
+          },
+          toggle,
+          setSwitch,
+        });
+        declaredViews.push(sync);
+        sections.push(section);
+        const opens = opensSection({
+          enabled: () => settings.opensEnabled,
+          setEnabled: (enabled) => {
+            settings.opensEnabled = enabled;
+            void save();
+          },
+          autoAnswer: () => settings.opensAutoAnswer,
+          setAutoAnswer: (enabled) => {
+            settings.opensAutoAnswer = enabled;
+            void save();
+          },
+          preferences: () => ({
+            extension: settings.opensExtension,
+            techChannel: settings.opensTechChannel,
+          }),
+          savePreferences: async ({ extension, techChannel }) => {
+            settings.opensExtension = extension;
+            settings.opensTechChannel = techChannel;
+            await save();
+          },
+          toggle,
+          setSwitch,
+        });
+        declaredViews.push(opens.sync);
+        sections.push(opens.section);
+      }
+      return sections;
+    },
+    ponto: () => [pontoSection()],
+    shortcuts: () => {
+      const keys = shortcutsSection(shortcutReport);
+      if (HOST_OS !== "windows") return [keys];
+      const { section, sync } = launcherSection({
+        preferences: () => settings.launcher,
+        save: async (next) => {
+          await Bridge.launcherSave(next);
+          settings.launcher = next;
+        },
+        toggle,
+        setSwitch,
+      });
+      declaredViews.push(sync);
+      return [section, keys];
+    },
   };
   root.append(...(sections[notchPage]?.() ?? []));
   if (notchPage === "general") {
