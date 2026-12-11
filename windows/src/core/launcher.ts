@@ -1,20 +1,20 @@
-import { t } from "../i18n/i18n";
+import { N_, t } from "../i18n/i18n";
 
 export const LAUNCHER_KINDS = {
-  url: "Web address",
-  application: "Application or shortcut",
-  folder: "Folder",
+  url: N_("Web address"),
+  application: N_("Application or shortcut"),
+  folder: N_("Folder"),
 } as const;
 export type LauncherKind = keyof typeof LAUNCHER_KINDS;
 
 export const LAUNCHER_ICONS = {
-  browser: "Browser",
-  folder: "Folder",
-  terminal: "Terminal",
-  code: "Code",
-  music: "Music",
-  game: "Game",
-  site: "Website",
+  browser: N_("Browser"),
+  folder: N_("Folder"),
+  terminal: N_("Terminal"),
+  code: N_("Code"),
+  music: N_("Music"),
+  game: N_("Game"),
+  site: N_("Website"),
 } as const;
 export type LauncherIcon = keyof typeof LAUNCHER_ICONS;
 

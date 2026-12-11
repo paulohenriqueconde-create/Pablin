@@ -3,7 +3,7 @@ import {
   LAUNCHER_ICONS, LAUNCHER_KINDS, launcherError, launcherName,
   type LauncherIcon, type LauncherKind, type LauncherPreferences, type LauncherShortcut,
 } from "../core/launcher";
-import { t } from "../i18n/i18n";
+import { N_, t } from "../i18n/i18n";
 import { h } from "../views/dom";
 import { shortcutIcon } from "../views/launcher";
 
@@ -109,7 +109,7 @@ export function launcherSection(host: LauncherSettingsHost) {
       await host.save(await next());
       after?.();
     } catch (error) {
-      feedback.textContent = launcherError(error, "Could not save quick shortcuts.");
+      feedback.textContent = launcherError(error, N_("Could not save quick shortcuts."));
       feedback.hidden = false;
     } finally {
       busy = false;

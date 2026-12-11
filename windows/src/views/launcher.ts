@@ -1,7 +1,7 @@
 import { Bridge } from "../core/bridge";
 import { launcherError, launcherName, type LauncherIcon, type LauncherShortcut } from "../core/launcher";
 import { State } from "../core/state";
-import { language, t } from "../i18n/i18n";
+import { language, N_, t } from "../i18n/i18n";
 import { h, svg } from "./dom";
 import { ICONS } from "./icons";
 
@@ -39,7 +39,7 @@ export function buildLauncher(collapse: () => void, openSettings: () => void) {
       await Bridge.launcherOpen(id);
       if (State.showingLauncher) collapse();
     } catch (error) {
-      status.textContent = launcherError(error, "Windows could not open this shortcut.");
+      status.textContent = launcherError(error, N_("Windows could not open this shortcut."));
       status.hidden = false;
     } finally {
       opening = false;

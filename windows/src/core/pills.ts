@@ -149,6 +149,10 @@ export const PILL_CATALOG: readonly PillDefinition[] = [
     subtitle: N_("Integration"), source: "n8n", support: "yes", connect: none },
   { id: DISCORD_ID, name: "Discord", color: DISCORD_COLOR, category: "service",
     subtitle: N_("Integration"), source: "n8n", support: "windows", connect: none },
+  // Yandex Music through the Windows system media controls
+  // (src-tauri/src/yandex_music.rs); it has no official Linux client.
+  { id: "integration_yandex_music", name: "Yandex Music", color: "#FFEE00", category: "service",
+    subtitle: N_("Integration"), source: "n8n", support: "windows", connect: none },
 ];
 
 /** The always-on pill unless the user picks another workspace tool. */

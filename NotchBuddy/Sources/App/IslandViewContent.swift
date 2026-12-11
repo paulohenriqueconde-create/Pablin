@@ -63,6 +63,12 @@ struct IslandViewContent: View {
             #else
             EmptyView()
             #endif
+        case .mochi:
+            #if !APPSTORE
+            MochiResultCardView()
+            #else
+            EmptyView()
+            #endif
         }
     }
 }
@@ -361,6 +367,10 @@ struct OverviewView: View {
         case "integration_spotify":
             #if !APPSTORE
             SpotifyController.shared.openSpotify()
+            #endif
+        case "integration_yandex_music":
+            #if !APPSTORE
+            YandexMusicController.shared.openYandexMusic()
             #endif
         default:
             // Non-integration real tasks
@@ -782,7 +792,7 @@ struct ErrorView: View {
                             openClaudeDesktopApp()
                             NotificationCenter.default.post(name: .islandCollapse, object: nil)
                         }
-                    } else {
+                    } else if !isPhoneTask(task) {
                         PrimaryButton("Open terminal") {
                             openSessionApp(task)
                             NotificationCenter.default.post(name: .islandCollapse, object: nil)
@@ -803,6 +813,13 @@ struct ErrorView: View {
 
 /// The app a session runs in (its terminal, or VS Code), else any known terminal.
 /// Only brings apps to the front, so the App Store build has it too.
+/// A Claude Code run this Mac started for the iPhone: no window to open.
+@MainActor
+private func isPhoneTask(_ task: AgentTask?) -> Bool {
+    guard let id = task?.sessionId, !id.isEmpty else { return false }
+    return PhoneTaskSessions.ids.contains(id)
+}
+
 private func openSessionApp(_ task: AgentTask?) {
     if !(task?.pill == "integration_claude" && ClaudeHost.activate(task?.hostApp)),
        !TerminalTarget.activate(sessionBundleId: task?.sessionBundleId) {
@@ -810,13 +827,29 @@ private func openSessionApp(_ task: AgentTask?) {
     }
 }
 
-/// Brings the Claude desktop app forward (or launches it) — target of the Claude Desktop pill.
+/// Opens the Claude desktop app on the active Claude Code session — target of the Claude Desktop pill.
 private let claudeDesktopBundleId = "com.anthropic.claudefordesktop"
 
 private func openClaudeDesktopApp() {
-    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeDesktopBundleId) {
+    // Deep-link to the most recently active Claude Code session (the app's own
+    // "Continue Last Claude Code Session" action) so the button lands in that
+    // session, not wherever the app window was last left. Opening the claude://
+    // URL also launches or foregrounds the app, so it replaces the plain raise.
+    guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeDesktopBundleId) != nil else { return }
+    if let deepLink = URL(string: "claude://code/continue?session=last&source=desktop_action") {
+        NSWorkspace.shared.open(deepLink)
+    } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeDesktopBundleId) {
         NSWorkspace.shared.openApplication(at: url, configuration: .init(), completionHandler: nil)
     }
+}
+
+/// Settings → General → Clicking an agent opens its window: the session's terminal or app comes
+/// forward as Open terminal brings it. A pill with a waiting request stays on its card.
+@MainActor
+private func openWindowOnPillClick(_ task: AgentTask, state: AppState) {
+    guard state.clickOpensWindow, task.source != .n8n, state.pendingApproval?.pillId != task.id else { return }
+    if task.pill == "agent_claude-desktop" { openClaudeDesktopApp() } else { openSessionApp(task) }
+    NotificationCenter.default.post(name: .islandCollapse, object: nil)
 }
 
 // MARK: - Finished
@@ -844,7 +877,7 @@ struct FinishedView: View {
                             openClaudeDesktopApp()
                             NotificationCenter.default.post(name: .islandCollapse, object: nil)
                         }
-                    } else {
+                    } else if !isPhoneTask(state.focusTask) {
                         PrimaryButton("Open terminal") {
                             openSessionApp(state.focusTask)
                             NotificationCenter.default.post(name: .islandCollapse, object: nil)
@@ -2195,6 +2228,15 @@ struct IntegrationCardView: View {
         #endif
     }
 
+    // Yandex Music: its own card for every state (playing, idle, not installed, Now Playing unavailable)
+    private var isYandexMusic: Bool {
+        #if !APPSTORE
+        return task.id == "integration_yandex_music"
+        #else
+        return false
+        #endif
+    }
+
     private var statusDot: Color {
         #if !APPSTORE
         if task.id == "integration_music" {
@@ -2359,6 +2401,11 @@ struct IntegrationCardView: View {
         } else if isSpotify {
             #if !APPSTORE
             SpotifyCardView()
+                .transition(.opacity)
+            #endif
+        } else if isYandexMusic {
+            #if !APPSTORE
+            YandexMusicCardView()
                 .transition(.opacity)
             #endif
         } else if agentSessionActive {
@@ -4323,11 +4370,19 @@ struct AgentPillsView: View {
                 SoundEngine.shared.play("blip")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { swapping = false }
             }
+        } else if task.id == "integration_yandex_music" {
+            YandexMusicPill(task: task, swapping: $swapping) {
+                swapping = true
+                state.setFocus(task.id)
+                SoundEngine.shared.play("blip")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { swapping = false }
+            }
         } else {
             AgentPill(task: task, state: state, swapping: $swapping) {
                 swapping = true
                 state.setFocus(task.id)
                 SoundEngine.shared.play("blip")
+                openWindowOnPillClick(task, state: state)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { swapping = false }
             }
         }
@@ -4344,6 +4399,7 @@ struct AgentPillsView: View {
                 swapping = true
                 state.setFocus(task.id)
                 SoundEngine.shared.play("blip")
+                openWindowOnPillClick(task, state: state)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { swapping = false }
             }
         }
@@ -4983,7 +5039,9 @@ private func drawOutfitIcon(context: GraphicsContext, size: CGSize, outfit: Outf
 // MARK: - Card background
 
 struct CardBackground<Content: View>: View {
-    enum Wash { case red, green, pink, amber, cyan, indigo, soft }
+    enum Wash { case red, green, pink, amber, cyan, indigo, soft
+        /// Any colour (a Mochi's own, on its card)
+        case custom(Color) }
 
     let wash: Wash?
     let content: (() -> Content)?
@@ -5002,6 +5060,7 @@ struct CardBackground<Content: View>: View {
         case .cyan:   return Color(hex: "#22D3EE").opacity(0.38)
         case .indigo: return Color(hex: "#6366F1").opacity(0.5)
         case .soft:   return Color.white.opacity(0.08)
+        case .custom(let c): return c
         case nil:     return Color.clear
         }
     }

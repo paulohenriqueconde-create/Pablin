@@ -9,6 +9,7 @@ import { State, type Settings } from "./core/state";
 import type { GameModeSnapshot } from "./core/gamemode";
 import { Island } from "./island/island";
 import { registerHookHandlers } from "./island/hooks";
+import { loadUserSkins } from "./mochi/skin-loader";
 import { registerPhoneLink } from "./island/phone-link";
 import { registerIntegrationHandlers, refreshConfigured } from "./island/integrations";
 import { registerShortcutHandlers } from "./island/shortcuts";
@@ -18,6 +19,9 @@ import { registerWhatsAppHandlers } from "./island/whatsapp";
 import { registerDiscordHandlers } from "./island/discord";
 import { registerOpensCallHandlers } from "./island/opens";
 import { SPOTIFY_ID, Spotify, type CompactMedia } from "./core/spotify";
+import { registerRoomLink } from "./island/room";
+import { applyYandexMusic, registerYandexMusicHandlers } from "./island/yandex-music";
+import { YANDEX_MUSIC_ID } from "./core/yandex-music";
 import { Recap } from "./recap/recap";
 import { Updates } from "./island/update";
 import { WhatsNew } from "./whats-new/controller";
@@ -54,6 +58,7 @@ async function main() {
   if (boot) {
     State.settings = { ...State.settings, ...boot.settings };
   }
+  void loadUserSkins(); // the user's own skins (<config>/skins), for a chosen skin
   // A language change redraws the island in place: the texts given as tl(…)
   // relabel themselves (views/dom.ts) and the views redraw the rest on this
   // sync. Nothing is rebuilt, so tasks, steps and the chat stay as they are.
@@ -65,10 +70,13 @@ async function main() {
   void registerOpensCallHandlers();
   State.loadIntegrationTasks();
   if (boot && !boot.cursorPoll) island.followPageCursor();
+  island.setTopPanel(boot?.topPanel ?? 0);
   await island.desktop.init();
 
   await onEvent<{ x: number; y: number }>("cursor", ({ x, y }) => island.onCursor(x, y));
   await onEvent<boolean>("pointer-inside", (inside) => island.setPointerInside(inside));
+  // X11: the pointer off the island too, for Mochi's eyes (platform/linux.rs).
+  await onEvent<{ x: number; y: number }>("cursor-global", ({ x, y }) => island.onGlobalCursor(x, y));
   await onEvent<null>("closed-hover", () => island.wakeFromClosed());
   if (State.os === "windows") {
     await onEvent<null>("island-outside-click", () => island.fsm.outsideClick());
@@ -188,11 +196,17 @@ async function main() {
   registerSpotifyHandlers(island);
   registerWhatsAppHandlers(island);
   registerDiscordHandlers(island);
+  registerYandexMusicHandlers(island);
+  // Mochi's room, in the Coucou window: fed only while it is on screen.
+  registerRoomLink(island);
   // New versions: Rust offers the card, the island opens it when nothing else waits.
   await Updates.register(island);
   // Rust may have read Spotify before this page listened: ask once.
   if (State.settings.activeIntegrations.includes(SPOTIFY_ID)) {
     void Bridge.spotifyRefresh(Spotify.artwork?.artUrl ?? null).then((s) => s && applySpotify(island, s));
+  }
+  if (State.settings.activeIntegrations.includes(YANDEX_MUSIC_ID)) {
+    void Bridge.yandexMusicRefresh().then((s) => s && applyYandexMusic(island, s));
   }
 
   // Monday recap: app start (greeting over), an agent starting work, waking up.

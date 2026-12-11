@@ -52,7 +52,7 @@ export function spotifySettings(signal: AbortSignal) {
     if (!clientId.value) clientId.value = next?.clientId ?? "";
     if (next?.error) status.textContent = errorLabel(next.error);
     else if (next?.pending) status.textContent = t("Waiting for Spotify authorization in your browser…");
-    else status.textContent = t(next?.connected ? "Spotify account connected." : "Not connected");
+    else status.textContent = next?.connected ? t("Spotify account connected.") : t("Not connected");
     paint();
   }
 

@@ -284,7 +284,7 @@ const host = {
     State.manualPin = on;
     did.push(`pin:${on}`);
   },
-  takeKeyboard: () => did.push("keyboard"),
+  grabKeyboard: () => did.push("keyboard"),
   wardrobeAnywhere: () => did.push("wardrobe"),
   canLeaveIsland: () => desktopSupported,
   flyOutOrHome: () => did.push("desktop"),

@@ -114,7 +114,7 @@ export function buildSystemControls() {
   }
 
   function onOff(enabled: boolean | null) {
-    return enabled === null ? t("Unavailable") : enabled ? t("On") : t("Off");
+    return enabled === null ? t("Unavailable") : enabled ? t("Turned on") : t("Off");
   }
 
   function paintVolume(value: SystemVolume | null) {

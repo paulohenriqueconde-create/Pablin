@@ -23,6 +23,8 @@ export async function notesPage(page: HTMLElement, ctx: HubContext) {
   let tab: "summary" | "transcript" = "summary";
   let startError = "";
   let left = false, exporting = false;
+  let refreshOnShow = false;
+  let timer: number | null = null;
   let exportResult: { id: string; path?: string; error?: string } | null = null;
 
   page.append(ctx.hero("notes", t("Notetaker"), t("Your calls transcribed person by person, with a summary and the to-dos. No bot in the meeting."), [], true));
@@ -42,10 +44,13 @@ export async function notesPage(page: HTMLElement, ctx: HubContext) {
   page.append(notesContainer);
 
   const reload = async () => {
-    state = (await FlowBridge.notes()) ?? state;
+    const next = await FlowBridge.notes();
+    if (left) return;
+    state = next ?? state;
     if (selected && !state.notes.some((n) => n.id === selected)) selected = state.notes[0]?.id ?? null;
     drawList();
     drawDetail();
+    syncClock();
   };
 
   function recordButton(): HTMLElement {
@@ -277,19 +282,37 @@ export async function notesPage(page: HTMLElement, ctx: HubContext) {
 
   drawList();
   drawDetail();
-  const unlisten = await onEvent<string>("notes-changed", () => void reload());
+  const unlisten = await onEvent<string>("notes-changed", () => {
+    if (ctx.visible) void reload();
+    else refreshOnShow = true;
+  });
   // The recording's clock in the list.
-  const timer = window.setInterval(() => {
-    if (!state.recording) return;
+  function tick() {
     const b = listEl.querySelector<HTMLElement>("[data-ticking]");
     if (!b) return;
     const next = recordButton();
     next.style.width = "100%";
     b.replaceWith(next);
-  }, 1000);
+  }
+  function syncClock() {
+    if (left || !ctx.visible || !state.recording) {
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
+    } else if (timer === null) {
+      tick();
+      timer = window.setInterval(tick, 1000);
+    }
+  }
+  ctx.onVisibilityChanged = () => {
+    if (ctx.visible && refreshOnShow) {
+      refreshOnShow = false;
+      void reload();
+    }
+    syncClock();
+  };
   ctx.onLeave = () => {
     left = true;
     unlisten();
-    window.clearInterval(timer);
+    syncClock();
   };
 }

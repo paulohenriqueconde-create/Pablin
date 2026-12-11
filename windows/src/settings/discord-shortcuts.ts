@@ -113,7 +113,7 @@ function discordRpcSettings() {
         current = null;
         clientId.value = "";
       }
-      status.textContent = t(authorize ? "Discord RPC authorization saved." : "Discord RPC disconnected.");
+      status.textContent = authorize ? t("Discord RPC authorization saved.") : t("Discord RPC disconnected.");
     } catch (error) {
       status.textContent = errorLabel(error);
     } finally {

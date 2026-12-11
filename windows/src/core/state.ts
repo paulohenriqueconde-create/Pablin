@@ -16,6 +16,7 @@ import { Spotify, musicPlaying } from "./spotify";
 import type { DiscordPreferences } from "./discord";
 import type { LauncherPreferences } from "./launcher";
 import { GAME_MODE_OFF } from "./gamemode";
+import { YandexMusic, yandexMusicPlaying } from "./yandex-music";
 
 export type AgentSource = "claudeCode" | "n8n" | "agent";
 export type PillBadge = "approval" | "notice" | "finished" | "error";
@@ -121,6 +122,8 @@ export interface Settings {
   alertsFromAllPills: boolean;
   /** Date and time in the middle of the compact island. */
   showClock: boolean;
+  /** A click on an agent's pill brings its terminal or editor forward too. */
+  clickOpensWindow: boolean;
   /** What the closed island shows at the top of the screen (see core/closed.ts). */
   closedIsland: string;
   islandVerticalOffset: number;
@@ -176,6 +179,8 @@ export interface Settings {
    * Settings → Android phone turns it on): whatever the page sends back is ignored.
    */
   phoneLink?: boolean;
+  /** Coucou wakes coucou-brain every 15 minutes (Memory › Sources); Rust owns it. */
+  brainWake?: boolean;
   /** The phone may chat through this computer's API keys. Rust owns it too. */
   phoneChat?: boolean;
   /** The phone may see session details (steps, last line, folder name, colour). Rust owns it too. */
@@ -213,6 +218,7 @@ export const DEFAULT_SETTINGS: Settings = {
   openOnHover: false,
   alertsFromAllPills: false,
   showClock: false,
+  clickOpensWindow: false,
   closedIsland: "mochi",
   islandVerticalOffset: 0,
   absenceInterval: 180,
@@ -365,6 +371,11 @@ class AppState {
   /** Spotify plays on a declared pill: Mochi dances (Linux; never on Windows yet). */
   get spotifyPlaying(): boolean {
     return musicPlaying(Spotify.state, sanitizeDeclared(this.settings, this.os).activeIntegrations);
+  }
+
+  /** Yandex Music plays on a declared pill: Mochi dances (Windows only). */
+  get yandexMusicPlaying(): boolean {
+    return yandexMusicPlaying(YandexMusic.state, sanitizeDeclared(this.settings, this.os).activeIntegrations);
   }
 
   get otherTasks(): AgentTask[] {

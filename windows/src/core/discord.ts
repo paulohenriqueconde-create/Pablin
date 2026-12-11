@@ -1,9 +1,13 @@
-import { t } from "../i18n/i18n";
+import { N_, t } from "../i18n/i18n";
 
 export const DISCORD_ID = "integration_discord";
 export const DISCORD_COLOR = "#5865F2";
 
-export const DISCORD_VOICE_LABELS = { mute: "Mute microphone", deafen: "Deafen", disconnect: "Disconnect from voice" } as const;
+export const DISCORD_VOICE_LABELS = {
+  mute: N_("Mute microphone"),
+  deafen: N_("Deafen"),
+  disconnect: N_("Disconnect from voice"),
+} as const;
 export type DiscordVoiceAction = keyof typeof DISCORD_VOICE_LABELS;
 export interface DiscordVoiceShortcuts { disconnect: string }
 export const DISCORD_FALLBACK_SHORTCUTS = { mute: "Ctrl+Alt+Shift+M", deafen: "Ctrl+Alt+Shift+D" } as const;

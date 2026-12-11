@@ -102,6 +102,13 @@ export const SETTINGS_ENTRIES: SettingsSearchEntry[] = [
   { id: "flow.app", page: "flowsettings", title: "hub.settings.app", terms: ["hub.settings.dock", "hub.settings.open-at-launch"] },
   { id: "flow.privacy", page: "flowsettings", title: "hub.settings.privacy", terms: ["hub.settings.keep"] },
 
+  // Notch → Mochi's room
+  {
+    id: "room.settings", page: "room", title: "In the room",
+    terms: ["Mochi's room", "Show the room", "Mochi goes to the door", "Weather at the window", "Day and night"],
+  },
+  { id: "room.tools", page: "room", title: "Tools on the walls", terms: ["Stripe", "GitHub", "Vercel", "n8n", "Cal.com"] },
+
   // Notch → General
   { id: "general.demo", page: "general", title: "demo.groupbox.title", terms: [] },
   { id: "general.sound", page: "general", title: "Sound", terms: ["Enable sounds", "Volume", "Open sounds folder", "Reload sounds"] },
@@ -109,6 +116,7 @@ export const SETTINGS_ENTRIES: SettingsSearchEntry[] = [
     id: "general.behavior", page: "general", title: "Island appearance and behavior",
     terms: ["Open on hover", "Show clock in the island", "Expanded island to compact", "Compact island to clock (HH:mm)", "Clock to hidden"],
   } : { id: "general.behavior", page: "general", title: "Behavior", terms: ["Open on hover", "Close after", "Hide after", "alerts.all-pills"] },
+  { id: "general.agent-window", page: "general", title: "Clicking an agent opens its window", terms: [] },
   { id: "general.display", page: "general", title: "Display", terms: ["Show Mochi on", "Screen with the notch", "Main screen (menu bar)", "Follow the mouse"] },
   { id: "general.vitals", page: "general", title: "vitals.title", terms: ["vitals.toggle"] },
   { id: "general.hotkey", page: "general", title: "Hotkey", terms: ["Show island with shortcut", "Shortcut"] },
@@ -150,7 +158,7 @@ export const SETTINGS_ENTRIES: SettingsSearchEntry[] = [
     id: "ponto.conta", page: "ponto" as const, title: "Ponto Meu",
     terms: ["Conta do Ponto Meu", "Conectar conta", "E-mail", "Senha", "Registro de ponto"],
   }] : []),
-  { id: "phone.android", page: "phone", title: "phone.title", terms: ["phone.status", "phone.pairing", "phone.approvals"] },
+  { id: "phone.link", page: "phone", title: "Phone link", terms: ["Show pairing code", "Android phone", "iPhone", "Approvals"] },
   { id: "voice.wake", page: "voice", title: "«\u202FOK Coucou\u202F» — voice wake word", terms: ["Enable voice command", "Request permissions"] },
   { id: "voice.language", page: "voice", title: "Language", terms: ["voice.listen-language", "voice.language"] },
   { id: "voice.tts", page: "voice", title: "voice.tts-engine", terms: ["voice.tts-gender", "voice.tts-test"] },

@@ -39,6 +39,8 @@ import { buildPontoCard } from "./ponto";
 import { buildGameModeCard } from "./gamemode";
 import { MAIL_ID } from "../core/mail";
 import { buildMailCard } from "./mail";
+import { buildYandexMusicCard, buildYandexMusicPill, type YandexMusicPillHost } from "./yandex-music";
+import { YANDEX_MUSIC_ID } from "../core/yandex-music";
 import type { Outfit, OutfitSelection } from "../mochi/wardrobe";
 import { language, t, tl, type Msg } from "../i18n/i18n";
 import type { ViewCommand } from "../island/shortcuts";
@@ -322,6 +324,8 @@ function buildOverview(actions: ViewActions): ViewHost {
     keyboard: (on) => actions.keyboard(on),
     holdOpen: (on) => actions.holdOpen(on, "whatsapp"),
   });
+  const yandexMusicCard = buildYandexMusicCard();
+  let yandexMusicPill: YandexMusicPillHost | null = null;
 
   const el = h("div", { class: "view overview" },
     h("div", { class: "left" }, left),
@@ -331,7 +335,7 @@ function buildOverview(actions: ViewActions): ViewHost {
   let pillIds = "";
   let detailOpen = false;
   let lastFocus: string | null = null;
-  let mode: "ticker" | "card" | "plan" | "diff" | "spotify" | "whatsapp" | "discord" | "mail" | OverviewPanel | null = null;
+  let mode: "ticker" | "card" | "plan" | "diff" | "spotify" | "whatsapp" | "discord" | "mail" | "yandex" | OverviewPanel | null = null;
   let cardKey = "";
   /** The list row highlighted at the last sync, to scroll only when it moves. */
   let shownSelection: number | null = null;
@@ -534,6 +538,14 @@ function buildOverview(actions: ViewActions): ViewHost {
           cardKey = "";
         }
         whatsappCard.sync();
+      } else if (task && task.id === YANDEX_MUSIC_ID) {
+        if (mode !== "yandex") {
+          clear(leftBody);
+          leftBody.append(yandexMusicCard.el);
+          mode = "yandex";
+          cardKey = "";
+        }
+        yandexMusicCard.sync();
       } else if (task) {
         const info = State.integrations[task.id];
         const key = [
@@ -580,9 +592,18 @@ function buildOverview(actions: ViewActions): ViewHost {
       if (pillKey !== pillIds) {
         pillIds = pillKey;
         clear(pills);
-        for (const t of visiblePills) pills.append(buildPill(t, actions));
+        yandexMusicPill = null;
+        for (const task of visiblePills) {
+          if (task.id === YANDEX_MUSIC_ID) {
+            yandexMusicPill = buildYandexMusicPill(task, () => actions.setFocus(task.id));
+            pills.append(yandexMusicPill.el);
+          } else {
+            pills.append(buildPill(task, actions));
+          }
+        }
         if (hasPonto) pills.append(pontoPill);
       }
+      yandexMusicPill?.sync();
     },
   };
 }
@@ -614,7 +635,7 @@ function buildPill(task: AgentTask, actions: ViewActions): HTMLElement {
   const service = task.id === SPOTIFY_ID ? "spotify" : task.id === WHATSAPP_ID ? "whatsapp" : null;
   const color = service ? SERVICE_MOCHI_COLORS[service] : task.color;
   const accessibleLabel = unread > 0 ? `${label} · ${t("{0} unread", { 0: unread })}`
-    : service === "spotify" && Spotify.state.track ? t(playing ? "Spotify is playing" : "Spotify is paused") : label;
+    : service === "spotify" && Spotify.state.track ? (playing ? t("Spotify is playing") : t("Spotify is paused")) : label;
   const mochi = service ? createServiceMochi(service, 22, playing) : createMiniBot(task, 22);
   const pill = h(
     "button",

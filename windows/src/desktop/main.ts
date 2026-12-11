@@ -11,6 +11,7 @@ import { Bridge, emitToWindow, onEvent, type DesktopMode } from "../core/bridge"
 import type { BotEmoteName } from "../core/layout";
 import { Sound } from "../core/sound";
 import { BotEngine } from "../mochi/engine";
+import { loadUserSkins } from "../mochi/skin-loader";
 import {
   DESKTOP_EVENTS, DOUBLE_CLICK_MS, DRAG_THRESHOLD, PANEL_SIZE, agentActive, gaze, isOverBody,
   layerDragTopLeft, lookOrigin, pointerDistance, shouldSleep, windowDragTopLeft,
@@ -102,6 +103,9 @@ class DesktopMochi {
   // ── State ───────────────────────────────────────────────────────────────────
 
   private onSnapshot(s: DesktopSnapshot) {
+    if (this.visible && s.outfit !== this.snap.outfit && s.outfit.startsWith("skin:")) {
+      void loadUserSkins().then(() => this.schedule());
+    }
     this.snap = s;
     this.informed = true;
     Sound.setEnabled(s.soundEnabled);
@@ -115,6 +119,7 @@ class DesktopMochi {
   private setVisible(on: boolean) {
     this.visible = on;
     if (on) {
+      void loadUserSkins().then(() => this.schedule());
       // The two pages may have started in either order: ask again if needed.
       if (!this.informed) void emitToWindow(ISLAND, DESKTOP_EVENTS.ready);
       // Landing counts as something going on: he looks around for a while.

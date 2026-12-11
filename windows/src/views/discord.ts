@@ -153,8 +153,9 @@ export function buildDiscordCard(openSettings: () => void) {
     actionPending = false;
     if (state) Discord.voice = state;
     if (!result && visible()) {
-      const error = action === "disconnect" ? "Could not send the Discord shortcut" : "Could not fully apply the Discord audio change";
-      feedback.textContent = t(error);
+      feedback.textContent = action === "disconnect"
+        ? t("Could not send the Discord shortcut")
+        : t("Could not fully apply the Discord audio change");
     } else if (result?.shortcutSent === false && visible()) {
       feedback.textContent = t("Could not send the Discord shortcut");
     } else if (result?.audioApplied === false && visible()) {
@@ -178,11 +179,11 @@ export function buildDiscordCard(openSettings: () => void) {
     for (const [action, button] of buttons) {
       const pressed = action === "mute" ? muted : action === "deafen" ? deafened : null;
       const shortcut = discordShortcut(State.settings.discord, action);
-      let label: string = DISCORD_VOICE_LABELS[action];
-      if (action === "mute" && pressed) label = "Unmute microphone";
-      if (action === "deafen" && pressed) label = "Undeafen";
-      if (action === "disconnect" && !shortcut) label = "Set a dedicated Discord shortcut to disconnect";
-      button.title = t(label);
+      let label = t(DISCORD_VOICE_LABELS[action]);
+      if (action === "mute" && pressed) label = t("Unmute microphone");
+      if (action === "deafen" && pressed) label = t("Undeafen");
+      if (action === "disconnect" && !shortcut) label = t("Set a dedicated Discord shortcut to disconnect");
+      button.title = label;
       if (shortcut && (!rpc || action === "disconnect")) button.title += " (" + shortcut + ")";
       if (action !== "disconnect") button.title += "\n" + t("Right-click to resync the icon");
       button.setAttribute("aria-label", t(DISCORD_VOICE_LABELS[action]));

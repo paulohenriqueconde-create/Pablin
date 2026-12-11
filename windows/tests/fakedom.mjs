@@ -24,6 +24,7 @@ class FakeElement {
     this.listeners = new Map();
     this.className = "";
     this.title = "";
+    this.value = "";
     this.dataset = {};
     this.scrollTop = 0;
     this.scrollHeight = 0;
@@ -138,7 +139,11 @@ class FakeElement {
 
 export function installFakeDom() {
   globalThis.requestAnimationFrame = (fn) => fn();
+  const events = new EventTarget();
   globalThis.document = {
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
     createElement: (tag) => new FakeElement(tag),
     createElementNS: (ns, tag) => new FakeElement(tag, ns),
     createTextNode: (text) => new FakeText(text),

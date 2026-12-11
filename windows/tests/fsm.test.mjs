@@ -400,3 +400,34 @@ test("open on hover: an island opened by an alert keeps the normal delay", () =>
   seconds(2);
   assert.equal(fsm.state, "petit");
 });
+
+test("compact activity cancels the clock and starts a fresh countdown after it ends", () => {
+  fsm.configureClockStage(8, 12);
+  fsm.reveal();
+  seconds(7);
+  fsm.setCompactActivity(true);
+  seconds(30);
+  assert.equal(fsm.state, "petit");
+  fsm.setCompactActivity(false);
+  seconds(7);
+  assert.equal(fsm.state, "petit");
+  seconds(1);
+  assert.equal(fsm.state, "clock");
+  fsm.setCompactActivity(true);
+  assert.equal(fsm.state, "petit");
+  seconds(15);
+  assert.equal(fsm.state, "petit");
+});
+
+test("releasing the manual pin keeps an active flow protected", () => {
+  fsm.configureClockStage(8, 12);
+  fsm.homeToPetitDelay = 4;
+  fsm.forceHome();
+  fsm.setOpenProtection(true, true);
+  fsm.setOpenProtection(false, true);
+  seconds(10);
+  assert.equal(fsm.state, "home");
+  fsm.setOpenProtection(false, false);
+  seconds(4);
+  assert.equal(fsm.state, "petit");
+});

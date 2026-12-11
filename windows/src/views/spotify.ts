@@ -795,8 +795,8 @@ export function buildSpotifyCard(callbacks: SpotifyCardCallbacks = {}): SpotifyC
     if (State.os !== "windows" && level > 0) lastLinuxVolume = level;
     volIcon.disabled = !value;
     volIcon.title = value?.system
-      ? t(muted ? "Unmute system volume" : "Mute system volume")
-      : t(muted ? "Unmute Spotify" : "Mute Spotify");
+      ? (muted ? t("Unmute system volume") : t("Mute system volume"))
+      : (muted ? t("Unmute Spotify") : t("Mute Spotify"));
     volIcon.setAttribute("aria-label", volIcon.title);
     volIcon.setAttribute("aria-pressed", String(muted));
     volume.enabled = !!value;
@@ -837,7 +837,7 @@ export function buildSpotifyCard(callbacks: SpotifyCardCallbacks = {}): SpotifyC
   function syncPlaying(track: SpotifyTrack) {
     const s = Spotify.state;
     playingMochi.classList.toggle("is-playing", s.playing);
-    playingMark.title = t(s.playing ? "Spotify is playing" : "Spotify is paused");
+    playingMark.title = s.playing ? t("Spotify is playing") : t("Spotify is paused");
     if (shownTrack !== track) {
       shownTrack = track;
       title.textContent = isAd(track) ? t("Advertisement") : track.title;

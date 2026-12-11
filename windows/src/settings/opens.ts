@@ -102,9 +102,9 @@ export function opensSection(host: OpensSettingsHost) {
     const login = kind.value === "login";
     emailRow.hidden = !login;
     email.disabled = busy || !login;
-    secretLabel.textContent = t(login ? "Password" : "JWT token");
+    secretLabel.textContent = login ? t("Password") : t("JWT token");
     kind.disabled = secret.disabled = extension.disabled = tech.disabled = busy;
-    credentialStatus.textContent = t(stored ? "Credential saved" : "No credential saved");
+    credentialStatus.textContent = stored ? t("Credential saved") : t("No credential saved");
     test.disabled = busy || kind.value !== stored;
     remove.disabled = busy || !stored;
     const value = extension.value.trim();

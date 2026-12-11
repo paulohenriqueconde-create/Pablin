@@ -15,7 +15,7 @@ installFakeDom();
 
 // ── The catalog itself ────────────────────────────────────────────────────────
 
-test("the catalog holds the Mac's pills with the Claude Code label for Windows and Linux", () => {
+test("the catalog holds the shared pills with the Claude Code label and includes the Windows services", () => {
   // Copied from NotchBuddy/Sources/CoucouKit/PillCatalog.swift: an ID is a
   // contract value, and a colour or subtitle that drifts is a visible bug.
   // Windows and Linux name the Claude Code integration after the agent.
@@ -47,6 +47,8 @@ test("the catalog holds the Mac's pills with the Claude Code label for Windows a
     ["integration_spotify", "Spotify", "#1DB954", "service", "Integration"],
     ["integration_mail", "Mail", "#2F8CFF", "service", "Integration"],
     ["integration_whatsapp", "WhatsApp", "#25D366", "service", "Integration"],
+    ["integration_discord", "Discord", "#5865F2", "service", "Integration"],
+    ["integration_yandex_music", "Yandex Music", "#FFEE00", "service", "Integration"],
   ];
   assert.deepEqual(
     PILL_CATALOG.filter((p) => !["integration_gitlab", "integration_gitea"].includes(p.id))
@@ -116,7 +118,23 @@ test("this build leaves out what only macOS has", () => {
   // Spotify: MPRIS on Linux, the system media controls on Windows.
   assert.ok(linux.includes("integration_spotify"));
   assert.ok(windows.includes("integration_spotify"));
-  assert.deepEqual(linux, windows.filter((id) => id !== "integration_mail"));
+  const windowsOnly = ["integration_mail", "integration_discord", "integration_yandex_music"];
+  for (const id of windowsOnly) assert.ok(windows.includes(id), id);
+  assert.deepEqual(linux, windows.filter((id) => !windowsOnly.includes(id)));
+});
+
+test("Yandex Music: a Windows-only service with nothing to set up", () => {
+  const def = pillDefinition("integration_yandex_music");
+  assert.equal(def.support, "windows");
+  assert.deepEqual(def.connect, { kind: "none" });
+  assert.equal(def.category, "service");
+  assert.equal(def.color, "#FFEE00");
+  assert.ok(!isComingSoon("integration_yandex_music"));
+  assert.ok(!isHookPill("integration_yandex_music"));
+  assert.ok(!mainPillChoices("windows").some((p) => p.id === "integration_yandex_music"));
+  const empty = { mainPill: "integration_claude", activeIntegrations: [] };
+  assert.deepEqual(toggleDeclared(empty, "integration_yandex_music", "windows"), ["integration_yandex_music"]);
+  assert.equal(toggleDeclared(empty, "integration_yandex_music", "linux"), null);
 });
 
 test("Spotify: a service on both systems with nothing to set up", () => {

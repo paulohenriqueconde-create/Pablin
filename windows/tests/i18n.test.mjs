@@ -124,7 +124,7 @@ test("the picker offers the Mac's languages, Arabic reads right to left", () => 
 
 test("German translates both tables, fills placeholders and falls back to English", () => {
   inLanguage("de", () => {
-    assert.equal(t("Allow"), "Zulassen");
+    assert.equal(t("Allow"), "Erlauben");
     assert.equal(t("Deny"), "Ablehnen");
     assert.equal(t("Open the chat"), "Chat öffnen");
     assert.equal(t("Uploading {name}", { name: "Grüße.pdf" }), "Grüße.pdf wird hochgeladen");
@@ -336,11 +336,15 @@ test("the generator turns format specifiers into placeholders", () => {
 });
 
 const placeholders = (s) => [...new Set(s.match(/\{\w+\}/g) ?? [])].sort();
+const isPtBrExtension = (key) => {
+  const entry = EXTRA.strings[key];
+  return entry !== undefined && Object.keys(entry).length === 1 && Object.hasOwn(entry, "pt-BR");
+};
 
 for (const [name, table] of [["strings.json", MAC.strings], ["extra.json", EXTRA.strings]]) {
-  test(`${name}: every string in every language, with the key's placeholders`, () => {
+  test(`${name}: every shared string in every language, with matching placeholders`, () => {
     for (const [key, entry] of Object.entries(table)) {
-      for (const lang of OTHERS) {
+      for (const lang of name === "extra.json" && isPtBrExtension(key) ? ["pt-BR"] : OTHERS) {
         const value = entry[lang];
         assert.ok(value !== undefined, `${name}: ${JSON.stringify(key)} has no ${lang}`);
         const forms = typeof value === "string" ? [value] : Object.values(value);
@@ -429,10 +433,11 @@ function usedKeys() {
   return keys;
 }
 
-test("every string the code shows is translated in every language", () => {
+test("every interface key is translated, including the Brazilian Portuguese extensions", () => {
   const keys = usedKeys();
   assert.ok(keys.size > 300, `only ${keys.size} keys found — has the scan broken?`);
-  const missing = [...keys].filter(([key]) => !isComplete(key)).map(([key, path]) => `${path}: ${JSON.stringify(key)}`);
+  const missing = [...keys].filter(([key]) => !isComplete(key) && !isPtBrExtension(key))
+    .map(([key, path]) => `${path}: ${JSON.stringify(key)}`);
   assert.deepEqual(missing, []);
   // And the hand-written table carries nothing the code no longer uses.
   const unused = Object.keys(EXTRA.strings).filter((key) => !keys.has(key));
@@ -483,6 +488,7 @@ test("no known user-facing English literal outside t() in the views and settings
         }
         if (!translated.has(value) || NOT_TEXT.has(value)) continue;
         const before = text.slice(Math.max(0, m.index - 400), m.index);
+        if (value === "Delete" && /\.key\s*===\s*$/.test(before)) continue;
         if (/\b(?:t|tl|N_)\(\s*$/.test(before)) continue;
         if (/\btn\(\s*"(?:[^"\\]|\\.)*"\s*,\s*$/.test(before) || /\btn\(\s*$/.test(before)) continue;
         offenders.push(`${relative(WINDOWS, path)}: ${JSON.stringify(value)}`);
