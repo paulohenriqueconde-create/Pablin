@@ -1,3 +1,5 @@
+export const PONTO_PILL_ID = "panel_ponto";
+
 export interface PontoAccount {
   name: string;
   company: string | null;

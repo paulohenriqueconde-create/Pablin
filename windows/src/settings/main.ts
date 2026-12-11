@@ -19,7 +19,7 @@ import {
   sanitizeDeclared, toggleDeclared, type PillDefinition,
 } from "../core/pills";
 import { h, clear } from "../views/dom";
-import { startHub, type PageId } from "../hub/shell";
+import { startHub, type HubContext, type PageId } from "../hub/shell";
 import { FLOW_PAGE_RENDERERS } from "../hub/pages";
 import { claudeModelControl } from "./claude-models";
 import { agentsSection } from "./agents";
@@ -320,7 +320,7 @@ function planSection(status: HookStatus): HTMLElement {
         });
       }
     });
-    const swCompact = toggle(settings.showPlanInCompactIsland, (on) => {
+    const swCompact = HOST_OS === "windows" ? null : toggle(settings.showPlanInCompactIsland, (on) => {
       if (!on) {
         settings.showPlanInCompactIsland = false;
         void save();
@@ -342,7 +342,7 @@ function planSection(status: HookStatus): HTMLElement {
       }),
       h("div", { class: "hint", text: PLAN_SETTINGS_TEXT.claudeCli }),
       h("div", { class: "row" }, h("label", { text: PLAN_SETTINGS_TEXT.showClaude }), sw),
-      HOST_OS !== "windows" ? h("div", { class: "row" }, h("label", { text: PLAN_SETTINGS_TEXT.showClaudeCompact }), swCompact) : null,
+      ...(swCompact ? [h("div", { class: "row" }, h("label", { text: PLAN_SETTINGS_TEXT.showClaudeCompact }), swCompact)] : []),
       h("div", { class: "row" },
         h("label", { text: t("Relay") }),
         statusDot(status.planRelayInstalled),

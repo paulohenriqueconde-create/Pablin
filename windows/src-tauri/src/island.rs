@@ -743,11 +743,9 @@ pub fn update_hit_rect(app: &AppHandle, gate: &PollGate, rect: IslandRect) {
     }
     #[cfg(windows)]
     {
-        let collapsed = gate.collapsed.load(Ordering::Relaxed);
-        let visible = !collapsed || gate.collapsed_size.lock().unwrap().1 > STRIP_H;
-        if visible && (old.pill_radius.is_some() || rect.pill_radius.is_some()) {
+        if !gate.collapsed.load(Ordering::Relaxed) && (old.pill_radius.is_some() || rect.pill_radius.is_some()) {
             refresh_pill_region(app, gate);
-            if !collapsed && old.pill_radius.is_none() {
+            if old.pill_radius.is_none() {
                 set_ignore_cursor(app, false);
                 gate.forget_ignore_state();
             }
@@ -776,18 +774,17 @@ pub fn refresh_pill_region(app: &AppHandle, gate: &PollGate) {
 #[cfg(windows)]
 fn apply_pill_region(app: &AppHandle, gate: &PollGate) {
     let Some(win) = window(app) else { return };
-    let r = *gate.rect.lock().unwrap();
     let pill = if gate.collapsed.load(Ordering::Relaxed) {
         let (w, h) = *gate.collapsed_size.lock().unwrap();
         Some(if h <= STRIP_H {
             (0.0, 0.0, 0.0)
-        } else if let Some(radius) = r.pill_radius {
-            // The clock can resize the folded window before the CSS spring settles.
-            (r.w.min(w), r.h.min(h), radius)
         } else {
+            // A folded window already has the final size, even if the webview
+            // has yet to paint the clock after the previous stage.
             (w, h, CLOSED_RADIUS)
         })
     } else {
+        let r = *gate.rect.lock().unwrap();
         r.pill_radius.map(|radius| (r.w, r.h, radius))
     };
     platform::set_island_pill_region(&win, pill, &gate.region);

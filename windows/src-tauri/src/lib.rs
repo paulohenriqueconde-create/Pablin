@@ -1139,6 +1139,7 @@ pub fn run() {
             whatsapp::whatsapp_open,
             whatsapp::whatsapp_close,
             whatsapp::whatsapp_media,
+            whatsapp::whatsapp_download_audio,
             whatsapp::whatsapp_open_media,
             whatsapp::whatsapp_open_app,
             whatsapp::whatsapp_send,

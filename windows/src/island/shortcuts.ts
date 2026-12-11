@@ -9,16 +9,17 @@
 
 import { Bridge, onEvent } from "../core/bridge";
 import type { BotEmoteName, IslandViewName } from "../core/layout";
+import { PONTO_PILL_ID } from "../core/ponto";
 import { cyclePill, islandKeyAction, navigate, pillByNumber, type IslandKeyAction } from "../core/shortcuts";
 import { Sound } from "../core/sound";
-import { State } from "../core/state";
+import { State, type OverviewPanel } from "../core/state";
 
 const CLAUDE_DESKTOP_ID = "agent_claude-desktop";
 
 /** What the shortcuts need from the island. */
 export interface ShortcutHost {
   alert(view: IslandViewName, requested?: boolean): void;
-  setView(view: IslandViewName): void;
+  setView(view: IslandViewName, panel?: OverviewPanel): void;
   collapse(): void;
   setGameModeEnabled(enabled: boolean): Promise<void>;
   emote(name: BotEmoteName): void;
@@ -40,11 +41,27 @@ export type ViewCommand = "openSelection" | "toggleDiff";
 
 function focusPill(host: ShortcutHost, id: string | null, open: boolean) {
   if (!id) return;
+  if (id === PONTO_PILL_ID) {
+    State.cardSelection = null;
+    Sound.play("blip");
+    host.setView("overview", "ponto");
+    return;
+  }
   State.setFocus(id);
   State.cardSelection = null;
   Sound.play("blip");
   if (open) host.alert("overview", true);
   else host.setView("overview");
+}
+
+function pillIds() {
+  const ids = State.tasks.map((task) => task.id);
+  if (State.os === "windows") ids.push(PONTO_PILL_ID);
+  return ids;
+}
+
+function activePillId() {
+  return State.visibleOverviewPanel === "ponto" ? PONTO_PILL_ID : State.focusTask?.id ?? null;
 }
 
 /** A global shortcut was pressed. `resume` lifts Pause, as the tray's Open does. */
@@ -110,7 +127,7 @@ export function runGlobalShortcut(host: ShortcutHost, action: string, resume: ()
       resume();
       focusPill(
         host,
-        cyclePill(State.tasks.map((t) => t.id), State.focusTask?.id ?? null, action === "nextPill" ? 1 : -1),
+        cyclePill(pillIds(), activePillId(), action === "nextPill" ? 1 : -1),
         true,
       );
       break;
@@ -147,10 +164,10 @@ export function runGlobalShortcut(host: ShortcutHost, action: string, resume: ()
 
 /** A key the island acts on while it has the keyboard. */
 export function runIslandKey(host: ShortcutHost, action: IslandKeyAction) {
-  const ids = State.tasks.map((t) => t.id);
+  const ids = pillIds();
   switch (action.kind) {
     case "cycle":
-      focusPill(host, cyclePill(ids, State.focusTask?.id ?? null, action.delta), false);
+      focusPill(host, cyclePill(ids, activePillId(), action.delta), false);
       break;
     case "pill":
       focusPill(host, pillByNumber(ids, action.number), false);

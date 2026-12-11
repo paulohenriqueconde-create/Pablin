@@ -27,6 +27,10 @@ impl Media {
     pub fn is_visual(&self) -> bool {
         matches!(self, Self::Image | Self::Sticker)
     }
+
+    pub fn is_audio(&self) -> bool {
+        matches!(self, Self::Audio { .. } | Self::Voice { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -42,6 +46,12 @@ pub struct Message {
     pub sender_name: String,
     pub text: String,
     pub media: Media,
+    #[serde(skip)]
+    pub audio_length: Option<u64>,
+    #[serde(skip)]
+    pub audio_mime: Option<String>,
+    #[serde(skip)]
+    pub audio_sha256: Option<[u8; 32]>,
     /// Milliseconds since 1970.
     pub date: i64,
     pub from_me: bool,
@@ -64,6 +74,9 @@ impl Message {
             sender_name: String::new(),
             text: text.into(),
             media: Media::None,
+            audio_length: None,
+            audio_mime: None,
+            audio_sha256: None,
             date,
             from_me: false,
             mentions_me: false,
@@ -206,11 +219,22 @@ impl Inbox {
     /// `history`: an older message loaded on demand: kept, never counted as unread, never announced.
     pub fn add(&mut self, message: Message, filters: &Filters, name: Option<&str>, history: bool) -> Outcome {
         if self.seen.contains(&message.id) {
-            if let Some(client_message_id) = message.client_message_id {
+            if message.client_message_id.is_some() || message.media.is_audio() {
                 if let Some(existing) = self.conversations.get_mut(&normalized(&message.chat))
-                    .and_then(|chat| chat.messages.iter_mut().find(|m| m.id == message.id && m.from_me))
+                    .and_then(|chat| chat.messages.iter_mut().find(|m| m.id == message.id))
                 {
-                    existing.client_message_id = Some(client_message_id);
+                    if existing.from_me && message.client_message_id.is_some() {
+                        existing.client_message_id = message.client_message_id;
+                    }
+                    if message.media.is_audio() {
+                        existing.audio_length = message.audio_length.or(existing.audio_length);
+                        existing.audio_mime = message.audio_mime.or_else(|| existing.audio_mime.take());
+                        existing.audio_sha256 = message.audio_sha256.or(existing.audio_sha256);
+                        let duration_known = matches!(&message.media, Media::Audio { seconds: Some(_) } | Media::Voice { seconds: Some(_) });
+                        if duration_known || !existing.media.is_audio() {
+                            existing.media = message.media;
+                        }
+                    }
                 }
             }
             return Outcome::Duplicate;

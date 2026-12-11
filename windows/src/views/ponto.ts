@@ -239,7 +239,7 @@ export function buildPontoCard({ holdOpen, keyboard }: {
       const stream = await devices.getUserMedia({
         audio: false, video: {
           ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "user" } }),
-          width: { ideal: 320 }, height: { ideal: 240 },
+          width: { ideal: 640 }, height: { ideal: 480 },
         },
       });
       acquired = stream;
@@ -293,15 +293,28 @@ export function buildPontoCard({ holdOpen, keyboard }: {
     if (!isVisible() || !camera || !video.videoWidth || !video.videoHeight) return;
     try {
       const canvas = document.createElement("canvas");
-      const scale = Math.min(1, 320 / video.videoWidth, 240 / video.videoHeight);
-      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("camera capture unavailable");
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const encoded = canvas.toDataURL("image/jpeg", 0.82);
+      stopCamera();
       const prefix = "data:image/jpeg;base64,";
-      if (!encoded.startsWith(prefix)) throw new Error("jpeg unavailable");
+      const photoLimit = 1024 * 1024;
+      let encoded = "";
+      for (const quality of [0.82, 0.58, 0.35, 0.19]) {
+        const candidate = canvas.toDataURL("image/jpeg", quality);
+        const padding = candidate.endsWith("==") ? 2 : candidate.endsWith("=") ? 1 : 0;
+        if (candidate.startsWith(prefix) && (candidate.length - prefix.length) * 3 / 4 - padding <= photoLimit) {
+          encoded = candidate;
+          break;
+        }
+      }
+      if (!encoded) {
+        showError("A foto excedeu o limite de 1 MB. Tente outra câmera.");
+        register.focus({ preventScroll: true });
+        return;
+      }
       photo = encoded.slice(prefix.length);
       photoStill.src = encoded;
       frame.classList.add("is-flashing");
@@ -312,7 +325,6 @@ export function buildPontoCard({ holdOpen, keyboard }: {
       register.focus({ preventScroll: true });
       return;
     }
-    stopCamera();
     requestLocation();
   }
 

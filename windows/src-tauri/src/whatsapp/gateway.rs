@@ -111,6 +111,7 @@ fn parse_gowa(json: &Value, me: Option<&str>) -> WebhookEvent {
     let mut m = Message::new(&id, &chat, &from, body, rfc3339_ms(p.get("timestamp").and_then(Value::as_str)).unwrap_or_else(now_ms));
     m.sender_name = text(p.get("sender_display_name")).or_else(|| text(p.get("from_name"))).unwrap_or_default();
     m.media = gowa_media(p);
+    audio_info(&mut m, gowa_audio_fields(p));
     m.from_me = p.get("is_from_me").and_then(Value::as_bool).unwrap_or(false);
     m.mentions_me = model::is_group(&chat) && model::text_mentions(body, mine.as_deref());
     WebhookEvent::Message(m)
@@ -119,10 +120,14 @@ fn parse_gowa(json: &Value, me: Option<&str>) -> WebhookEvent {
 /// GOWA may report media as a local path or as metadata when auto-download is off.
 pub fn gowa_media(p: &Value) -> Media {
     let has = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let audio_meta = p.get("media_info").and_then(|m| m.get("mime_type"))
+        .and_then(Value::as_str).is_some_and(|mime| mime.starts_with("audio/"));
     if has("image") || has("imageMessage") {
         Media::Image
     } else if has("video") || has("video_note") {
         Media::Video
+    } else if audio_meta || has("audioMessage") {
+        Media::Audio { seconds: None }
     } else if has("audio") {
         Media::Voice { seconds: None }
     } else if has("document") {
@@ -137,6 +142,45 @@ pub fn gowa_media(p: &Value) -> Media {
         Media::Other
     } else {
         Media::None
+    }
+}
+
+fn gowa_audio_fields(message: &Value) -> [Option<&Value>; 4] {
+    [message.get("media_info"), message.get("audioMessage"), message.get("audio"), Some(message)]
+}
+
+fn audio_info<'a>(message: &mut Message, fields: impl IntoIterator<Item = Option<&'a Value>>) {
+    use ::base64::{engine::general_purpose::STANDARD, Engine as _};
+    for value in fields.into_iter().flatten() {
+        let (mut voice, seconds) = match message.media {
+            Media::Audio { seconds } => (false, seconds),
+            Media::Voice { seconds } => (true, seconds),
+            _ => return,
+        };
+        if let Some(ptt) = value.get("ptt").or_else(|| value.get("PTT")).and_then(Value::as_bool) {
+            voice = ptt;
+        }
+        let seconds = seconds.or_else(|| {
+            let raw = value.get("seconds").or_else(|| value.get("duration"))?;
+            let number = raw.as_f64().or_else(|| raw.as_str()?.parse().ok())?;
+            (number > 0.0 && number <= f64::from(u32::MAX)).then(|| number.ceil() as u32)
+        });
+        message.media = if voice { Media::Voice { seconds } } else { Media::Audio { seconds } };
+        message.audio_length = message.audio_length.or_else(|| value.get("file_length")
+            .or_else(|| value.get("fileLength")).or_else(|| value.get("sizeBytes"))
+            .and_then(|length| length.as_u64().or_else(|| length.as_str()?.parse().ok()))
+            .filter(|length| *length > 0));
+        if message.audio_mime.is_none() {
+            message.audio_mime = ["mime_type", "mimetype", "mimeType"].into_iter()
+                .find_map(|key| value.get(key)?.as_str())
+                .filter(|mime| mime.starts_with("audio/") && mime.len() <= 96 && !mime.chars().any(char::is_control))
+                .map(str::to_owned);
+        }
+        message.audio_sha256 = message.audio_sha256.or_else(|| {
+            let hash = value.get("file_sha256").or_else(|| value.get("fileSha256"))?.as_str()?;
+            (hash.len() == 44).then_some(())?;
+            STANDARD.decode(hash).ok()?.try_into().ok()
+        });
     }
 }
 
@@ -168,6 +212,7 @@ fn parse_openwa(json: &Value, me: Option<&str>) -> WebhookEvent {
         .or_else(|| text(contact.and_then(|c| c.get("pushName"))))
         .unwrap_or_default();
     m.media = openwa_media(kind, text(d.get("media").and_then(|x| x.get("filename"))));
+    audio_info(&mut m, [d.get("media"), Some(d)]);
     m.from_me = from_me;
     let group = d.get("isGroup").and_then(Value::as_bool).unwrap_or_else(|| model::is_group(&chat));
     if let (true, Some(mine)) = (group, me) {
@@ -185,7 +230,7 @@ pub fn openwa_media(kind: &str, filename: Option<String>) -> Media {
         "image" => Media::Image,
         "video" => Media::Video,
         "audio" => Media::Audio { seconds: None },
-        "voice" => Media::Voice { seconds: None },
+        "voice" | "ptt" => Media::Voice { seconds: None },
         "document" => Media::Document { name: filename },
         "sticker" => Media::Sticker,
         "location" => Media::Location,
@@ -297,6 +342,7 @@ pub mod gowa {
                 let mut msg = Message::new(id, chat, sender, content, rfc3339_ms(m.get("timestamp").and_then(Value::as_str)).unwrap_or(0));
                 msg.sender_name = text(m.get("sender_display_name")).unwrap_or_default();
                 msg.media = media;
+                audio_info(&mut msg, gowa_audio_fields(m));
                 msg.from_me = m.get("is_from_me").and_then(Value::as_bool).unwrap_or(false);
                 let group = model::is_group(chat);
                 msg.chat_name = if group { chat_name.clone() } else { None };
@@ -318,7 +364,7 @@ pub mod gowa {
             "" => Media::None,
             "image" | "imageMessage" => Media::Image,
             "video" | "video_note" => Media::Video,
-            "audio" => Media::Voice { seconds: None },
+            "audio" | "audioMessage" | "voice" | "ptt" => Media::Voice { seconds: None },
             "document" => Media::Document { name: filename },
             "sticker" | "stickerMessage" => Media::Sticker,
             _ => Media::Other,
@@ -407,6 +453,8 @@ pub mod openwa {
                 let mut msg = Message::new(&id, &chat, &sender, body, epoch_ms(m.get("timestamp")).unwrap_or(0));
                 let filename = text(m.get("metadata").and_then(|x| x.get("media")).and_then(|x| x.get("filename")));
                 msg.media = openwa_media(kind, filename);
+                let metadata = m.get("metadata");
+                audio_info(&mut msg, [metadata.and_then(|it| it.get("media")), metadata, m.get("media"), Some(m)]);
                 msg.from_me = m.get("direction").and_then(Value::as_str) == Some("outgoing");
                 msg.chat_name = text(m.get("chatName"));
                 if model::is_group(&chat) {

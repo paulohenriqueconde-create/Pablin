@@ -201,15 +201,13 @@
 
 .ponto-preview {
   flex: 1 1 auto;
-  justify-content: center;
+  align-items: stretch;
   min-height: 0;
 }
 
 .ponto-camera-frame {
   position: relative;
-  flex: 0 1 140px;
-  max-height: 100%;
-  aspect-ratio: 1;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   border-radius: 9px;
@@ -222,11 +220,17 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
+}
+
+.ponto-video {
+  transform: scaleX(-1);
 }
 
 .ponto-preview-actions {
   display: flex;
+  flex: 0 0 auto;
+  justify-content: center;
   flex-direction: column;
   align-items: flex-start;
   gap: 5px;

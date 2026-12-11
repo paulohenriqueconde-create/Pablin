@@ -82,7 +82,7 @@ let focusBeforeAlert: string | null = null;
 let alertPill: string | null = null;
 
 function showsAlert(pill: string, focused: boolean): boolean {
-  if (State.whatsappComposing || State.pendingApproval) return false;
+  if (State.defersAgentAlerts || State.pendingApproval) return false;
   if (focused) return true;
   if (!State.settings.alertsFromAllPills) return false;
   if (State.mode === "expanded" && !["overview", "finished", "error", "empty"].includes(State.view)) {
@@ -102,6 +102,7 @@ export function restoreAlertFocus(): void {
   alertPill = null;
   if (
     !State.pendingApproval &&
+    !State.visibleOverviewPanel &&
     State.focusId === borrowed &&
     borrowed !== prev &&
     State.tasks.some((t) => t.id === prev)
@@ -483,7 +484,7 @@ function handleHook(island: Island, payload: HookPayload) {
       if (isQuestion) {
         State.updateTask(agentId, "question");
         State.appendStep(agentId, stepLabel(tool, payload.tool_input ?? {}));
-        if (State.whatsappComposing) State.setPillBadge(agentId, "approval");
+        if (State.defersAgentAlerts) State.setPillBadge(agentId, "approval");
         else {
           Sound.play("question");
           surface("overview", true);
@@ -519,7 +520,7 @@ function handleHook(island: Island, payload: HookPayload) {
     case "Notification": {
       const message = payload.message ?? "";
       const lower = message.toLowerCase();
-      const deferred = State.whatsappComposing && !!message;
+      const deferred = State.defersAgentAlerts && !!message;
       if (deferred) {
         ensurePill();
         supersedeStop();
@@ -549,7 +550,7 @@ function handleHook(island: Island, payload: HookPayload) {
         const t = State.tasks.find((x) => x.id === agentId);
         if (t) t.finalLine = finalText;
       }
-      if (!State.whatsappComposing) Sound.play("finish");
+      if (!State.defersAgentAlerts) Sound.play("finish");
       // A card waiting for an answer is never covered by another alert.
       if (showsAlert(agentId, focused)) surface("finished", true);
       else State.setPillBadge(agentId, "finished");
@@ -583,7 +584,7 @@ function handleHook(island: Island, payload: HookPayload) {
     case "StopFailure":
       supersedeStop();
       State.updateTask(agentId, "error");
-      if (!State.whatsappComposing) Sound.play("error");
+      if (!State.defersAgentAlerts) Sound.play("error");
       if (showsAlert(agentId, focused)) surface("error", true);
       else State.setPillBadge(agentId, "error");
       break;
@@ -661,8 +662,8 @@ function handleHook(island: Island, payload: HookPayload) {
       // Coucou answers within 108 s or not at all; after that the terminal has
       // taken over and the card would be lying.
       armRequestTimeout(island, requestId);
-      if (!State.whatsappComposing) Sound.play(view);
-      if (State.whatsappComposing || State.pendingApproval || State.approvalQueue.length > 0) {
+      if (!State.defersAgentAlerts) Sound.play(view);
+      if (State.defersAgentAlerts || State.pendingApproval || State.approvalQueue.length > 0) {
         // A visible badge lets the user open a deferred request when ready.
         State.approvalQueue.push(info);
         State.setPillBadge(agentId, "approval");

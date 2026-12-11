@@ -108,14 +108,19 @@ impl Http {
         self.call(Method::GET, path, query, None, Duration::from_secs(10)).await
     }
 
-    async fn media_file(&self, path: &str) -> Option<Vec<u8>> {
+    async fn media_file(&self, path: &str, limit: usize) -> Option<(Vec<u8>, Option<String>)> {
         let url = endpoint(&self.base, path, &[])?;
         let mut req = self.client.get(url).timeout(Duration::from_secs(10));
         for (key, value) in &self.headers {
             req = req.header(*key, value);
         }
-        let response = req.send().await.ok()?.error_for_status().ok()?;
-        crate::net::read_capped(response, super::media::MAX_FILE_BYTES).await.ok()
+        let response = req.send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let mime = response.headers().get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()).map(str::to_owned);
+        Some((crate::net::read_capped(response, limit).await.ok()?, mime))
     }
 }
 
@@ -167,13 +172,30 @@ pub struct Qr {
 
 impl Provider {
     pub async fn visual_media(&self, chat: &str, message_id: &str) -> Option<Vec<u8>> {
+        self.gowa_media(chat, message_id, super::media::MAX_FILE_BYTES).await.map(|(bytes, _)| bytes)
+    }
+
+    pub async fn audio_media(&self, chat: &str, message_id: &str) -> Option<(Vec<u8>, Option<String>)> {
+        let limit = super::media::MAX_AUDIO_BYTES;
+        match self {
+            Self::Gowa { .. } => self.gowa_media(chat, message_id, limit).await,
+            Self::Openwa { http, session } => {
+                let id = Self::openwa_id(http, session).await.ok()?;
+                let path = format!("/api/sessions/{}/messages/{}/{}/media",
+                    path_component(&id), path_component(&openwa::chat_id(chat)), path_component(message_id));
+                http.media_file(&path, limit).await
+            }
+        }
+    }
+
+    async fn gowa_media(&self, chat: &str, message_id: &str, limit: usize) -> Option<(Vec<u8>, Option<String>)> {
         let Provider::Gowa { http, device } = self else { return None };
         let id = Self::gowa_id(http, device).await.ok()?;
         let path = format!("/message/{}/download", path_component(message_id));
         let query = [("phone", chat.to_owned()), ("device_id", id)];
         let (data, status) = http.call(Method::GET, &path, &query, None, Duration::from_secs(35)).await.ok()?;
         Self::gowa_check(&data, status).ok()?;
-        http.media_file(&media_path(&http.base, &data)?).await
+        http.media_file(&media_path(&http.base, &data)?, limit).await
     }
 
     pub fn new(kind: Kind, base: Url, credential: Option<String>) -> Result<Provider, WaError> {

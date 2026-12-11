@@ -134,7 +134,7 @@ function stack(padLeft: number, padRight: number, ...children: Node[]): HTMLElem
 
 export function buildHeader(actions: ViewActions): ViewHost {
   const tabHome = h("button", { class: "tab", title: tl("Overview"), onclick: () => {
-    if (State.focusId === DISCORD_ID) openPill(State.mainPillId);
+    if (State.visibleOverviewPanel || State.focusId === DISCORD_ID) openPill(State.mainPillId);
     else go("overview");
   } }, svg(ICONS.house, 17));
   const tabChat = h("button", { class: "tab", title: tl("Ask"), onclick: () => go("prompt") }, svg(ICONS.bubbleRound, 19));
@@ -558,7 +558,8 @@ function buildOverview(actions: ViewActions): ViewHost {
       highlightRow(rows, State.cardSelection, State.cardSelection !== shownSelection);
       shownSelection = State.cardSelection;
 
-      const others = State.otherTasks;
+      const panelOpen = State.visibleOverviewPanel !== null;
+      const others = panelOpen ? [...State.tasks] : State.otherTasks;
       if (State.whatsappComposing || (!State.pendingApproval && State.approvalQueue.length > 0)) {
         const priority = (task: AgentTask) => {
           const badge = overviewPillBadge(task);
@@ -566,10 +567,11 @@ function buildOverview(actions: ViewActions): ViewHost {
         };
         others.sort((a, b) => priority(b) - priority(a));
       }
-      const visiblePills = others.slice(0, 4);
+      const visiblePills = others.slice(0, panelOpen ? 5 : 4);
       const hasPonto = State.os === "windows";
       pontoPill.setAttribute("aria-pressed", String(mode === "ponto"));
-      pills.classList.toggle("pills-with-ponto", hasPonto && visiblePills.length === 4);
+      pills.classList.toggle("pills-with-ponto", hasPonto && visiblePills.length >= 4);
+      pills.classList.toggle("pills-full", hasPonto && visiblePills.length === 5);
       const pillKey = JSON.stringify([hasPonto, language(), ...visiblePills.map((task) => [
         task.id, task.name, task.color, overviewPillBadge(task),
         task.id === WHATSAPP_ID ? WhatsApp.view.unread : null,

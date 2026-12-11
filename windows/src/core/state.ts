@@ -279,6 +279,11 @@ class AppState {
   /** Requests waiting for the current card or for the user to open their badge. */
   approvalQueue: ApprovalInfo[] = [];
   whatsappComposing = false;
+  pontoCaptureActive = false;
+
+  get defersAgentAlerts(): boolean {
+    return this.whatsappComposing || this.pontoCaptureActive;
+  }
   /** The pill that was in front when the card came up; it comes back after. */
   focusBeforeApproval: string | null = null;
 
@@ -412,7 +417,7 @@ class AppState {
     this.setPillBadge(req.pillId, null);
 
     // If another request is waiting in line, promote it next
-    const next = this.whatsappComposing ? undefined : this.approvalQueue.shift();
+    const next = this.defersAgentAlerts ? undefined : this.approvalQueue.shift();
     if (next) {
       this.beginApproval(next);
       this.updateTask(next.pillId, next.questions ? "question" : "approval");

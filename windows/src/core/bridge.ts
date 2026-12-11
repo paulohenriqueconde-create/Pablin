@@ -567,6 +567,7 @@ export const Bridge = {
   whatsappOpen: (chat: string) => call<void>("whatsapp_open", { chat }),
   whatsappClose: (chat: string) => call<void>("whatsapp_close", { chat }),
   whatsappMedia: (chat: string, messageId: string) => call<ArrayBuffer>("whatsapp_media", { chat, messageId }),
+  whatsappDownloadAudio: (chat: string, messageId: string) => callOrThrow<ArrayBuffer>("whatsapp_download_audio", { chat, messageId }),
   whatsappOpenMedia: (chat: string, messageId: string) => call<boolean>("whatsapp_open_media", { chat, messageId }),
   /** The card's ↗: WhatsApp Desktop at the open conversation, or WhatsApp Web without it. */
   whatsappOpenApp: () => call<boolean>("whatsapp_open_app"),

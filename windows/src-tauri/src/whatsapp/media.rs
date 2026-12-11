@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 pub const MAX_FILE_BYTES: usize = 6 * 1024 * 1024;
+pub const MAX_AUDIO_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CACHE_BYTES: usize = 12 * 1024 * 1024;
 const MAX_ITEMS: usize = 8;
 const MAX_PIXELS: u32 = 12_000_000;
@@ -16,6 +17,34 @@ pub fn subscribe() -> watch::Receiver<()> {
 
 pub fn chat_changed() {
     CHAT.send_modify(|_| {});
+}
+
+/// Binary IPC payload: MIME length, MIME bytes, then the decrypted audio.
+pub fn audio_response(mut bytes: Vec<u8>, content_type: Option<&str>) -> Option<Vec<u8>> {
+    let declared = content_type.and_then(|value| value.split(';').next()).unwrap_or("").trim();
+    let mime = if bytes.starts_with(b"OggS") {
+        "audio/ogg"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
+        "audio/wav"
+    } else if bytes.starts_with(b"fLaC") {
+        "audio/flac"
+    } else if bytes.get(4..8) == Some(b"ftyp") {
+        "audio/mp4"
+    } else if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        "audio/webm"
+    } else if bytes.first() == Some(&0xff) && bytes.get(1).is_some_and(|byte| byte & 0xf6 == 0xf0) {
+        "audio/aac"
+    } else if bytes.starts_with(b"ID3")
+        || bytes.first() == Some(&0xff) && bytes.get(1).is_some_and(|byte| byte & 0xe6 >= 0xe2)
+    {
+        "audio/mpeg"
+    } else if declared.eq_ignore_ascii_case("audio/amr") && bytes.starts_with(b"#!AMR") {
+        "audio/amr"
+    } else {
+        return None;
+    };
+    bytes.splice(..0, [mime.len() as u8].into_iter().chain(mime.bytes()));
+    Some(bytes)
 }
 
 #[derive(Clone, Copy)]

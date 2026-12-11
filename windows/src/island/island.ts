@@ -24,7 +24,7 @@ import { BotEngine, hexToRGB } from "../mochi/engine";
 import { buildHeadset } from "../mochi/headset";
 import { Greeting } from "../mochi/greeting";
 import { createCssMochi, createMiniBot, setCssMochiEye, syncMiniBotStates } from "../mochi/minibots";
-import { createServiceMochi, SERVICE_MOCHI_COLORS } from "../mochi/service-bots";
+import { createServiceMochi, SERVICE_MOCHI_COLORS, serviceBadge, type ServiceMochi } from "../mochi/service-bots";
 import { SeasonCache, parseOutfit } from "../mochi/wardrobe";
 import { UploadCanvas } from "../upload/canvas";
 import { USC, UploadSeq, uploadProgressCurve } from "../upload/sequence";
@@ -81,6 +81,7 @@ export class Island {
   private contentEl!: HTMLElement;
   private viewsEl!: HTMLElement;
   private botCanvas!: HTMLCanvasElement;
+  private serviceBadgeSlot!: HTMLElement;
   private cssBot!: HTMLElement;
   private botGlow!: HTMLElement;
   private readonly headset = buildHeadset();
@@ -136,7 +137,8 @@ export class Island {
   private greetingShown = false;
   private seasons = new SeasonCache();
 
-  private running = false;
+  private frameRequest: number | null = null;
+  private drawingFrame = false;
   private lastFrame = 0;
   private dirty = true;
   private canvasPx = 0;
@@ -343,6 +345,7 @@ export class Island {
       holdOpen: (on, source = "launch") => {
         if (on && State.mode === "expanded" && (source !== "launch" || State.view === "launch")) this.openFlows.add(source);
         else this.openFlows.delete(source);
+        if (source === "ponto") State.pontoCaptureActive = this.openFlows.has(source);
         this.syncOpenProtection();
       },
     };
@@ -356,6 +359,7 @@ export class Island {
     this.cssBot = createCssMochi(CSS_BOT_SIZE);
     this.cssBot.id = "bot-css";
     this.cssBot.hidden = true;
+    this.serviceBadgeSlot = h("span", { class: "main-service-badge", "aria-hidden": "true", hidden: true });
     this.greetingCanvas = h("canvas", { id: "greeting-canvas" });
     this.miniGrid = h("div", { id: "mini-grid" });
     this.clockText = h("span", { class: "text" });
@@ -418,6 +422,7 @@ export class Island {
       this.botCanvas,
       this.cssBot,
       this.headset,
+      this.serviceBadgeSlot,
       this.miniGrid,
       this.compactPlan,
       this.clockEl,
@@ -592,7 +597,7 @@ export class Island {
 
   /** Alert from the hook server: open on this view. Pinned alerts never auto-close. */
   alert(view: IslandViewName, requested = false) {
-    if (this.gameHudVisible && !requested) return;
+    if (!requested && (this.gameHudVisible || State.pontoCaptureActive)) return;
     this.syncOpenProtection();
     this.fsm.forceHome();
     this.expand(view);
@@ -600,7 +605,8 @@ export class Island {
 
   /** A new Coucou waits and Mochi has nothing else to say (he is blue). */
   private updateHintOn(): boolean {
-    return !State.paused && showsUpdateHint(Updates.waiting(), State.effectiveState, State.pendingApproval != null);
+    return !State.paused && !this.activeServiceMochi &&
+      showsUpdateHint(Updates.waiting(), State.effectiveState, State.pendingApproval != null);
   }
 
   /**
@@ -1202,10 +1208,16 @@ export class Island {
       if (this.collapsed) wake();
     });
     document.addEventListener("visibilitychange", () => {
+      if (document.hidden && this.frameRequest !== null) {
+        cancelAnimationFrame(this.frameRequest);
+        this.frameRequest = null;
+        Sound.idle();
+      }
       this.updateClock();
       this.scheduleClosedLife();
       if (!document.hidden) this.ensureRunning();
     });
+    window.addEventListener("resize", () => this.ensureRunning());
 
     this.islandEl.addEventListener("mousedown", (e) => {
       Sound.resume();
@@ -1442,18 +1454,26 @@ export class Island {
   // ── Frame loop ──────────────────────────────────────────────────────────────
 
   ensureRunning() {
-    if (this.running || document.hidden) return;
-    this.running = true;
+    if (this.frameRequest !== null || this.drawingFrame || document.hidden) return;
     this.lastFrame = performance.now();
-    requestAnimationFrame(this.frame);
+    this.frameRequest = requestAnimationFrame(this.frame);
   }
 
   private frame = (nowMs: number) => {
-    if (document.hidden) {
-      this.running = false;
-      Sound.idle();
-      return;
+    this.frameRequest = null;
+    if (document.hidden) return Sound.idle();
+    this.drawingFrame = true;
+    try {
+      if (this.drawFrame(nowMs) || this.dirty) {
+        this.frameRequest = requestAnimationFrame(this.frame);
+      }
+    } finally {
+      this.drawingFrame = false;
+      if (this.frameRequest === null) Sound.idle();
     }
+  };
+
+  private drawFrame(nowMs: number): boolean {
     const dt = Math.min(0.05, (nowMs - this.lastFrame) / 1000);
     this.lastFrame = nowMs;
 
@@ -1464,7 +1484,12 @@ export class Island {
 
     if (this.dirty) {
       this.dirty = false;
-      this.syncDom();
+      try {
+        this.syncDom();
+      } catch (error) {
+        this.dirty = true;
+        throw error;
+      }
     }
 
     const cssMochi = this.usesCssMochi;
@@ -1493,6 +1518,7 @@ export class Island {
       // is already in the right place the moment the canvas fades out.
       this.drawBot(dt);
     }
+    this.drawServiceBadge();
 
     const uploadActive = this.uploadActive;
     // A file over the drop card: the sessions it could go to, on the right.
@@ -1513,21 +1539,14 @@ export class Island {
       this.width.animating || this.height.animating || this.radius.animating;
     const botMoving = !this.botCx.settled || !this.botCy.settled || !this.botSize.settled;
     // Closed, only the folding — and Mochi reaching his place in the closed island.
-    const busy = this.gameHudVisible ? settling : State.mode === "hidden"
+    return this.gameHudVisible ? settling : State.mode === "hidden"
       ? settling || ((this.opensRingVisible || this.closedStyle === "mochi") &&
         (botMoving || nowMs < this.closedAwakeUntil))
       : settling ||
         !this.botCx.settled || !this.botCy.settled || !this.botSize.settled ||
         greetingActive || UploadSeq.isActive || viewAnimating ||
         (!cssMochi && (State.mode === "expanded" || State.os !== "windows") && this.engine.busy);
-
-    if (busy) {
-      requestAnimationFrame(this.frame);
-    } else {
-      this.running = false;
-      Sound.idle();
-    }
-  };
+  }
 
   private get usesCssMochi(): boolean {
     if (State.os !== "windows" || State.mode === "hidden" || this.headsetVisible || this.updateHintOn()) return false;
@@ -1537,12 +1556,36 @@ export class Island {
       (State.settings.mochiOutfit === "auto" || State.settings.mochiOutfit === "none");
   }
 
+  private get activeServiceMochi(): ServiceMochi | null {
+    if (State.mode !== "expanded" || State.view !== "overview" || planCardOpen()) return null;
+    const panel = State.visibleOverviewPanel;
+    if (panel) return panel === "ponto" || panel === "opens" ? panel : null;
+    const focus = State.focusTask?.id;
+    if (focus === WHATSAPP_ID) return "whatsapp";
+    if (focus === SPOTIFY_ID) return "spotify";
+    return null;
+  }
+
   private get serviceMochiColor(): string | null {
+    const service = this.activeServiceMochi;
+    if (service) return SERVICE_MOCHI_COLORS[service];
+    if (State.visibleOverviewPanel || State.mode === "compact") return null;
     const focus = State.focusTask;
-    if (State.visibleOverviewPanel === "ponto") return SERVICE_MOCHI_COLORS.ponto;
-    if (focus?.id === WHATSAPP_ID) return SERVICE_MOCHI_COLORS.whatsapp;
-    if (focus?.id === SPOTIFY_ID) return SERVICE_MOCHI_COLORS.spotify;
     return focus?.isIntegration ? focus.color : null;
+  }
+
+  private drawServiceBadge() {
+    const service = this.activeServiceMochi;
+    const hidden = State.os !== "windows" || !service || State.mochiOnDesktop || this.headsetVisible;
+    this.serviceBadgeSlot.hidden = hidden;
+    if (hidden || !service) return;
+    if (this.serviceBadgeSlot.dataset.service !== service) {
+      this.serviceBadgeSlot.dataset.service = service;
+      this.serviceBadgeSlot.replaceChildren(serviceBadge(service));
+    }
+    const size = this.botSize.value * 0.6;
+    this.serviceBadgeSlot.style.transform =
+      `translate(${this.botCx.value + size * 0.31}px, ${this.botCy.value - size * 0.55}px) scale(${size / CSS_BOT_SIZE})`;
   }
 
   private drawCssBot() {
@@ -1786,7 +1829,7 @@ export class Island {
     const headset = this.headsetVisible;
     this.headset.classList.toggle("on", headset);
     this.headset.classList.toggle("ringing", headset && OpensCalls.call?.phase === "ringing");
-    this.engine.setState(headset ? "idle" : State.effectiveState);
+    this.engine.setState(headset || State.visibleOverviewPanel ? "idle" : State.effectiveState);
   }
 
   setCurrentMedia(media: CompactMedia | null) {

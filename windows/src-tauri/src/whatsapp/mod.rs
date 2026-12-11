@@ -1083,6 +1083,38 @@ async fn visual_media(chat: &str, message_id: &str) -> Option<Arc<media::Visual>
     Some(visual)
 }
 
+async fn audio_media(chat: &str, message_id: &str) -> Option<Vec<u8>> {
+    let chat = model::normalized(chat);
+    let mut chat_changes = media::subscribe();
+    let _download = tokio::select! {
+        _ = chat_changes.changed() => return None,
+        lock = media::DOWNLOAD.lock() => lock,
+    };
+    let (provider, generation, digest, stored_mime) = {
+        let c = ctl();
+        if c.open_chat.as_deref() != Some(chat.as_str()) || c.link != LinkState::Connected || chat_changes.has_changed().ok()? {
+            return None;
+        }
+        let message = c.inbox.conversations.get(&chat)?.messages.iter()
+            .find(|message| message.id == message_id && message.media.is_audio())?;
+        if message.audio_length.is_some_and(|length| length > media::MAX_AUDIO_BYTES as u64) {
+            return None;
+        }
+        (c.provider.clone()?, c.generation, message.audio_sha256, message.audio_mime.clone())
+    };
+    let (bytes, mime) = tokio::select! {
+        _ = chat_changes.changed() => return None,
+        data = provider.audio_media(&chat, message_id) => data?,
+    };
+    if digest.is_some_and(|expected| ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref() != expected) {
+        return None;
+    }
+    let data = media::audio_response(bytes, stored_mime.as_deref().or(mime.as_deref()))?;
+    let c = ctl();
+    (c.generation == generation && c.open_chat.as_deref() == Some(chat.as_str())
+        && c.link == LinkState::Connected && !chat_changes.has_changed().ok()?).then_some(data)
+}
+
 /// Sends a reply: only to a conversation already in the inbox, one at a time, a few a minute, and
 /// only from the user's own Enter or click in the card. True once the gateway took it.
 async fn send(chat: &str, text: &str, client_message_id: Option<String>) -> bool {
@@ -1293,6 +1325,13 @@ pub fn whatsapp_close(window: WebviewWindow, chat: String) -> Result<(), String>
 pub async fn whatsapp_media(window: WebviewWindow, chat: String, message_id: String) -> Result<tauri::ipc::Response, String> {
     only(&window, crate::island::WINDOW_LABEL)?;
     let data = visual_media(&chat, &message_id).await.map(|visual| visual.response()).unwrap_or_default();
+    Ok(tauri::ipc::Response::new(data))
+}
+
+#[tauri::command]
+pub async fn whatsapp_download_audio(window: WebviewWindow, chat: String, message_id: String) -> Result<tauri::ipc::Response, String> {
+    only(&window, crate::island::WINDOW_LABEL)?;
+    let data = audio_media(&chat, &message_id).await.unwrap_or_default();
     Ok(tauri::ipc::Response::new(data))
 }
 

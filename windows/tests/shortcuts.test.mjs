@@ -280,7 +280,10 @@ const host = {
   setView: (v) => did.push(`setView:${v}`),
   collapse: () => did.push("collapse"),
   emote: (e) => did.push(`emote:${e}`),
-  setPinned: (on) => did.push(`pin:${on}`),
+  setPinned: (on) => {
+    State.manualPin = on;
+    did.push(`pin:${on}`);
+  },
   takeKeyboard: () => did.push("keyboard"),
   wardrobeAnywhere: () => did.push("wardrobe"),
   canLeaveIsland: () => desktopSupported,
@@ -502,7 +505,9 @@ test("island keys: pills by number, new chat, settings, pin", () => {
   runIslandKey(host, { kind: "pin" });
   State.pendingApproval = { requestId: "r1", sessionId: "s", pillId: "integration_claude", tool: "Bash", command: "ls" };
   runIslandKey(host, { kind: "pin" });
-  assert.deepEqual(did, ["setView:overview", "setView:overview", "setView:prompt", "pin:true"]);
+  assert.equal(State.manualPin, false);
+  assert.equal(State.isPinned, true, "the approval still holds the island");
+  assert.deepEqual(did, ["setView:overview", "setView:overview", "setView:prompt", "pin:true", "pin:false"]);
 });
 
 test("island keys: the highlight walks the list on screen, Ctrl+O opens it, Ctrl+E the diff", () => {

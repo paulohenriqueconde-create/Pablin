@@ -19,6 +19,7 @@ import {
 } from "../core/whatsapp";
 import { language, t, tl } from "../i18n/i18n";
 import { buildWhatsAppMedia } from "./whatsapp-media";
+import { buildWhatsAppAudio } from "./whatsapp-audio";
 import { createServiceMochi } from "../mochi/service-bots";
 
 export interface WhatsAppCardHost {
@@ -43,13 +44,13 @@ function avatar(name: string, isGroup: boolean, size = 16): HTMLElement {
   return el;
 }
 
-function bubble(m: WaMessage, isGroup: boolean, thumbnail?: HTMLElement): HTMLElement {
+function bubble(m: WaMessage, isGroup: boolean, attachment?: HTMLElement): HTMLElement {
   const { label, value } = previewParts(m);
   const box = h("div", { class: m.fromMe ? "wa-bubble mine" : "wa-bubble" });
   if (isGroup && !m.fromMe && m.senderName) box.append(h("div", { class: "wa-sender", text: m.senderName }));
-  if (thumbnail) {
+  if (attachment) {
     box.classList.toggle("sticker", m.media?.kind === "sticker");
-    box.append(thumbnail);
+    box.append(attachment);
   } else if (label) box.append(h("div", { class: "wa-media", text: t(label) }));
   if (value) box.append(h("div", { class: "wa-text", text: value }));
   return h("div", { class: m.fromMe ? "wa-line mine" : "wa-line" }, box);
@@ -69,7 +70,9 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   const convoHead = h("div", { class: "wa-head" }, back, createServiceMochi("whatsapp", 18), convoAvatar, convoName);
   const messages = h("div", { class: "wa-messages" });
   const media = buildWhatsAppMedia(messages, syncComposing);
-  const history = h("div", { class: "wa-history" }, messages, media.el);
+  const audio = buildWhatsAppAudio(() => Boolean(openChat) && !State.paused && !document.hidden &&
+    WhatsApp.view.on && !WhatsApp.view.down && WhatsApp.view.link.state === "connected");
+  const history = h("div", { class: "wa-history" }, messages, media.el, audio.el);
   const field = h("textarea", { class: "wa-field", rows: "1", spellcheck: "true" }) as HTMLTextAreaElement;
   const sendBtn = h("button", { class: "wa-send", title: tl("Send") }, svg(ICONS.arrowUp, 12, { fill: "#0B0C0E" }));
   const reply = h("div", { class: "wa-reply" }, field, sendBtn);
@@ -79,6 +82,7 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   const el = h("div", { class: "int-card wa-card" }, listView, convoView);
 
   let openChat: string | null = null;
+  let openGeneration: number | undefined;
   let lastConversation: WaConversation | undefined;
   const drafts = new Map<string, string>();
   const optimistic = new Map<string, { message: WaMessage; generation: number | undefined }>();
@@ -96,10 +100,13 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
 
   function open(id: string) {
     openChat = id;
+    openGeneration = WhatsApp.view.generation;
     lastConversation = current();
     ignoring = null;
     convoKey = "";
-    media.start(id, Bridge.whatsappOpen(id));
+    const opened = Bridge.whatsappOpen(id);
+    media.start(id, opened);
+    audio.start(id, opened);
     host.keyboard(true);
     sync();
     field.focus({ preventScroll: true });
@@ -114,9 +121,11 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
     if (openChat == null) return;
     void Bridge.whatsappClose(openChat);
     openChat = null;
+    openGeneration = undefined;
     lastConversation = undefined;
     field.value = "";
     media.reset();
+    audio.reset();
     syncComposing();
     host.keyboard(false);
     listKey = "";
@@ -185,10 +194,12 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   State.subscribe(() => {
     if (openChat == null) return;
     if (State.mode !== "expanded" || State.view !== "overview" || State.focusTask?.id !== WHATSAPP_ID ||
-        State.visibleOverviewPanel || State.showingPlanDetail || !WhatsApp.view.on) {
+        State.visibleOverviewPanel || State.showingPlanDetail || !WhatsApp.view.on || openGeneration !== WhatsApp.view.generation) {
       close();
-    }
+    } else audio.syncAvailability();
   });
+  document.addEventListener?.("visibilitychange", audio.syncAvailability);
+  window.addEventListener?.("pagehide", close);
 
   function syncComposing() {
     State.whatsappComposing = openChat != null && (field.value.length > 0 || document.activeElement === field);
@@ -291,10 +302,13 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
       media.keep(v.visualMedia
         ? new Set(shown.filter((m) => m.media?.kind === "image" || m.media?.kind === "sticker").map((m) => m.id))
         : undefined);
+      audio.keep(new Set(shown.filter((m) => m.media?.kind === "voice" || m.media?.kind === "audio").map((m) => m.id)));
       messages.replaceChildren(...shown.map((m) => {
-        const kind = m.media?.kind;
-        const thumbnail = v.visualMedia && (kind === "image" || kind === "sticker") ? media.thumbnail(m.id, kind) : undefined;
-        return bubble(m, c.isGroup, thumbnail);
+        const item = m.media;
+        const kind = item?.kind;
+        const attachment = kind === "audio" || kind === "voice" ? audio.player(m.id, item.seconds)
+          : v.visualMedia && (kind === "image" || kind === "sticker") ? media.thumbnail(m.id, kind) : undefined;
+        return bubble(m, c.isGroup, attachment);
       }));
       // Follow new messages only while the reader is already at the bottom.
       messages.scrollTop = first || wasAtBottom ? messages.scrollHeight : scrollTop;
