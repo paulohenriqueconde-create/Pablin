@@ -12,6 +12,8 @@ export const SPOTIFY_GREEN = "#1DB954";
 export interface CompactMedia {
   title: string;
   artist: string;
+  source: string;
+  playing: boolean;
 }
 
 export interface SpotifyTrack {

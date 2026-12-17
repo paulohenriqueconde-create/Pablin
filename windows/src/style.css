@@ -68,16 +68,35 @@ body {
   background: transparent;
 }
 
+#wake-strip[data-edge="left"] {
+  top: 50%;
+  left: 0;
+  width: 6px;
+  height: 240px;
+  transform: translateY(-50%);
+}
+
 /* ── Island ─────────────────────────────────────────────────────────────── */
 
 #island {
   position: absolute;
   top: 0;
   left: 50%;
-  background: #000;
+  background: linear-gradient(180deg, #110f14 0%, #060608 45%, #030305 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085);
   border-radius: 0 0 14px 14px;
   overflow: visible;
-  will-change: width, height, transform;
+  transform: translateX(-50%);
+}
+
+#island[data-edge="left"] {
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
+}
+
+#island[data-edge="left"]:not([data-mode="expanded"]) #views .view.on {
+  pointer-events: none;
 }
 
 #island-clip {
@@ -91,6 +110,14 @@ body {
 #greeting-canvas {
   position: absolute;
   pointer-events: none;
+}
+
+#bot-canvas { left: 0; top: 0; }
+
+#greeting-canvas,
+#upload-layer {
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 #bot-css {
@@ -157,21 +184,26 @@ body {
 
 #bot-glow {
   position: absolute;
+  top: 0;
+  left: 0;
+  width: 100px;
+  height: 100px;
   pointer-events: none;
   border-radius: 50%;
-  filter: blur(6px);
-  transition: opacity 0.4s ease-in-out, background 0.4s ease-in-out;
+  transform-origin: top left;
+  background: radial-gradient(circle, var(--bot-glow-color, transparent) 0%, transparent 65%);
+  transition: opacity 0.25s ease-out;
 }
 
 #countdown {
   position: absolute;
   bottom: 0;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translateX(-50%) scaleX(0);
+  width: 160px;
   height: 2px;
   border-radius: 2px;
   background: rgba(255, 255, 255, 0.35);
-  width: 0;
 }
 
 /* Compact row, to the right of the centre status. */
@@ -217,7 +249,7 @@ body {
   cursor: pointer;
   pointer-events: auto;
   opacity: 0;
-  transition: opacity 0.25s ease-in-out, right 0.2s ease, background 0.18s, border-color 0.18s, color 0.18s;
+  transition: opacity 0.25s ease-in-out, background 0.18s, border-color 0.18s, color 0.18s;
   user-select: none;
   z-index: 2;
 }
@@ -236,7 +268,7 @@ body {
   flex-shrink: 0;
 }
 
-/* The compact status, between Mochi and the row of mini Mochis. */
+/* The compact status alongside Mochi at the top. */
 #island-clock {
   position: absolute;
   left: 50px;
@@ -275,6 +307,86 @@ body {
   max-width: 45%;
 }
 
+#island[data-edge="left"][data-mode="compact"] #island-clock { display: none; }
+
+.island-side-status { display: none; }
+#island[data-edge="left"][data-mode="compact"] .island-side-status:not([hidden]) {
+  position: absolute;
+  display: block;
+  top: 10px;
+  right: 10px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.island-side-status[data-kind="media"] { background: #39d67f; }
+.island-side-status[data-kind="pause"] { background: #ffad4d; }
+
+#island.side-agenda-due {
+  box-shadow: inset 0 0 0 1px #ef4444;
+}
+
+#island.side-agenda-due::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: inherit;
+  box-shadow: 0 0 4px #ef4444a6, inset 0 0 6px #ef44448c;
+  pointer-events: none;
+  animation: side-agenda-ring 2.2s cubic-bezier(0.22, 0.65, 0.38, 1) infinite;
+}
+
+#island[data-edge="left"][data-mode="compact"] .island-side-status[data-kind="agenda"]:not([hidden]) {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  z-index: 2;
+  top: 6px;
+  right: 6px;
+  width: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border: 2px solid #200b10;
+  border-radius: 999px;
+  background: linear-gradient(145deg, #f04b61, #bc1e32 72%);
+  box-shadow: inset 0 1px 0 #ffffff40;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  animation: side-agenda-badge 2.2s cubic-bezier(0.2, 0.8, 0.25, 1) infinite;
+}
+
+@keyframes side-agenda-ring {
+  0% { opacity: 0; transform: scale(0.83); }
+  24% { opacity: 0.8; }
+  74%, 100% { opacity: 0; transform: scale(1); }
+}
+
+@keyframes side-agenda-badge {
+  19% { transform: translateY(-0.7px) scale(1.095); }
+  45%, 100% { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #island.side-agenda-due::after,
+  #island[data-edge="left"][data-mode="compact"] .island-side-status[data-kind="agenda"]:not([hidden]) { animation: none; }
+}
+
+.mochi-document-hidden #island.side-agenda-due::after,
+.mochi-document-hidden #island[data-edge="left"][data-mode="compact"] .island-side-status[data-kind="agenda"]:not([hidden]) {
+  animation-play-state: paused;
+}
+
+.system-media-card { gap: 10px; }
+.system-media-card .np-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.system-media-card .np-buttons { justify-content: flex-start; }
+.system-media-card p:empty { display: none; }
+
 /* The closed island's one line (core/closed.ts): the time, the plan, the song. */
 #island-closed {
   position: absolute;
@@ -298,6 +410,11 @@ body {
 #island-closed.on {
   opacity: 1;
   transition: opacity 0.3s ease-out 0.12s;
+}
+
+#island[data-edge="left"] #island-closed {
+  padding-inline: 2px;
+  font-size: 10px;
 }
 
 #island-clock .text,
@@ -409,7 +526,19 @@ body {
   padding: 8px 10px 10px;
   display: flex;
   flex-direction: column;
-  transition: opacity 0.2s ease-in-out;
+  transition: opacity 0.24s cubic-bezier(0.24, 0.65, 0.3, 1);
+}
+
+#content[data-fixed] {
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
+}
+
+#island[data-edge="left"] #content[data-fixed] {
+  left: 0;
+  transform: none;
 }
 
 #header {
@@ -489,23 +618,38 @@ body {
   position: absolute;
   inset: 0;
   opacity: 0;
-  transform: scale(0.97);
+  visibility: hidden;
+  transform: translateY(5px);
   pointer-events: none;
-  transition: opacity 0.16s ease-in;
+  transition: opacity 0.12s ease-in, visibility 0s linear 0.12s;
 }
 
 .view.on {
   opacity: 1;
-  transform: scale(1);
+  visibility: visible;
+  transform: translateY(0);
   pointer-events: auto;
-  transition: opacity 0.3s ease-out 0.16s, transform 0.3s cubic-bezier(0.3, 1.2, 0.4, 1) 0.16s;
+  transition: opacity 0.22s ease-out, transform 0.34s cubic-bezier(0.24, 0.78, 0.3, 1);
 }
 
 /* A view that is not on is only transparent, not gone: an infinite animation
    inside it (the drop frame's marching dashes) would keep the webview
    repainting every frame for as long as the app runs, island hidden or not. */
-.view:not(.on) * {
+:is(#content[inert], .view:not(.on), #views.hidden-by-upload, .mochi-document-hidden #island) *,
+:is(#content[inert], .view:not(.on), #views.hidden-by-upload, .mochi-document-hidden #island) *::before,
+:is(#content[inert], .view:not(.on), #views.hidden-by-upload, .mochi-document-hidden #island) *::after {
+  animation-play-state: paused !important;
+}
+
+#island.ambient-motion-paused :is(.shimmer, .drop-frame rect, .headset-waves, .game-hud-mochi, .pulse, .typing i, .mail-spinner) {
   animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #island *, #island::before, #island::after, #island *::before, #island *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 /* ── Cards ──────────────────────────────────────────────────────────────── */
@@ -844,28 +988,17 @@ body {
   color: var(--red);
 }
 
-/* Shimmer sweep, 2.2 s — same as TickerShimmerText / ShimmeringText */
 .shimmer {
-  background: linear-gradient(
-    90deg,
-    #7c818a 0%,
-    #f2f3f5 40%,
-    #7c818a 70%
-  );
-  background-size: 260% 100%;
-  -webkit-background-clip: text;
+  color: #c4c9d2;
+  background: linear-gradient(105deg, #aeb5c0 25%, #f5f7fb 48%, #aeb5c0 71%) 130% 0 / 240% 100%;
   background-clip: text;
+  -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: shimmer 2.2s linear infinite;
+  animation: ticker-light-sweep 2.7s cubic-bezier(0.4, 0.05, 0.3, 1) infinite;
 }
 
-@keyframes shimmer {
-  from {
-    background-position: 130% 0;
-  }
-  to {
-    background-position: -130% 0;
-  }
+@keyframes ticker-light-sweep {
+  to { background-position: -120% 0; }
 }
 
 /* ── Agent pills ────────────────────────────────────────────────────────── */
@@ -1835,7 +1968,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 .drop-frame rect {
   stroke: rgba(255, 255, 255, 0.13);
-  animation: dash-march 1.1s linear infinite, dash-breathe 7s ease-in-out infinite;
+  animation: dash-breathe 3s ease-in-out infinite;
 }
 
 .drop-card.over {
@@ -1845,7 +1978,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 .drop-card.over .drop-frame rect {
   stroke: rgba(34, 197, 94, 0.65);
-  animation: dash-march 1.1s linear infinite;
+  animation: dash-march 1.4s linear infinite;
 }
 
 @keyframes dash-march {
@@ -1853,8 +1986,8 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 @keyframes dash-breathe {
-  0%, 100% { stroke: rgba(255, 255, 255, 0.11); }
-  50% { stroke: rgba(255, 255, 255, 0.15); }
+  0%, 100% { opacity: 0.78; }
+  50% { opacity: 1; }
 }
 
 .drop-body {
@@ -2805,9 +2938,11 @@ input[type="range"]::-webkit-slider-thumb {
 
 .update-bar .fill {
   height: 100%;
-  width: 0;
+  width: 100%;
   background: #34d399;
-  transition: width 0.25s linear;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.25s linear;
 }
 
 /* ── What's new after an update (views/whatsnew.ts) ─────────────────────────
@@ -3342,6 +3477,10 @@ input[type="range"]::-webkit-slider-thumb {
 
 .mochi-headset {
   position: absolute;
+  left: 0;
+  top: 0;
+  width: 100px;
+  transform-origin: top left;
   z-index: 2;
   height: auto;
   pointer-events: none;

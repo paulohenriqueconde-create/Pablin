@@ -4,6 +4,8 @@
 // island's settings are drawn here, one Notch page at a time.
 
 import "./settings.css";
+import "../views/taiga.css";
+import "../views/agenda.css";
 import { Bridge, onEvent, type HookPreview, type HookStatus, type ShortcutsReport, type SubscriptionStatus } from "../core/bridge";
 import { CUSTOM_SERVER_KEY, providerDef, urlExposure } from "../core/providers";
 import {
@@ -20,10 +22,10 @@ import {
 } from "../core/pills";
 import { h, clear } from "../views/dom";
 import { drawWardrobeIcon } from "../mochi/skin-outfits";
-import { loadUserSkins } from "../mochi/skin-loader";
-import { isSkinSelection, onSkinsChange, skinLabel, skinSelections } from "../mochi/skins";
+import { watchUserSkins } from "../mochi/skin-loader";
+import { onSkinsChange, skinSelections } from "../mochi/skins";
 import {
-  OUTFIT_KEYS, OUTFIT_SELECTIONS, WARDROBE_STRINGS, parseOutfit, seasonalOutfit, wardrobeHeader,
+  OUTFIT_SELECTIONS, WARDROBE_STRINGS, mochiOutfitSelection, outfitLabel, seasonalOutfit, wardrobeHeader,
   type OutfitSelection,
 } from "../mochi/wardrobe";
 import { startHub, type HubContext, type PageId } from "../hub/shell";
@@ -45,7 +47,7 @@ import { clearUpdatesListener, updateRows, updatesListener } from "./updates";
 import { colorDot } from "./colors";
 import { renderDiff, statusDot } from "./parts";
 import {
-  LANGUAGES, N_, isRtl, onLanguageChange, resolveLanguage, setLanguage, systemLanguages, t, tn,
+  APP_NAME, LANGUAGES, N_, isRtl, onLanguageChange, resolveLanguage, setLanguage, systemLanguages, t, tn,
 } from "../i18n/i18n";
 
 /** Where secrets.rs keeps the keys on this OS. */
@@ -1286,6 +1288,18 @@ function generalSection(): HTMLElement {
   const sound = toggle(settings.soundEnabled, (v) => { settings.soundEnabled = v; void save(); });
   const openOnHover = toggle(settings.openOnHover, (v) => { settings.openOnHover = v; void save(); });
   const showClock = toggle(settings.showClock, (v) => { settings.showClock = v; void save(); });
+  const edge = h("select", { id: "island-edge" },
+    h("option", { value: "top", text: t("Top edge") }),
+    h("option", { value: "left", text: t("Left edge") }),
+  ) as HTMLSelectElement;
+  edge.value = settings.islandEdge === "left" ? "left" : "top";
+  offset.disabled = edge.value === "left";
+  edge.addEventListener("change", () => {
+    settings.islandEdge = edge.value === "left" ? "left" : "top";
+    offset.disabled = edge.value === "left";
+    void save();
+  });
+  const edgeRow = h("div", { class: "row" }, h("label", { for: edge.id, text: t("Island position") }), edge);
   openOnHover.id = "island-open-on-hover";
   showClock.id = "island-show-compact-clock";
   const hoverRows = [
@@ -1296,7 +1310,7 @@ function generalSection(): HTMLElement {
     h("div", { class: "row" }, h("label", { for: showClock.id, text: t("Show clock in the island") }), showClock),
     h("div", { class: "hint", text: t("The date and the time in the middle of the island when it is compact.") }),
   ];
-  const windowsBehavior = HOST_OS === "windows" ? windowsIslandBehavior([...hoverRows, ...clockRows]) : null;
+  const windowsBehavior = HOST_OS === "windows" ? windowsIslandBehavior([edgeRow, ...hoverRows, ...clockRows]) : null;
   const legacyBehavior = windowsBehavior ? null : legacyIslandBehavior();
   const systemControlsLabel = t("Show quick controls in the island");
   const systemControls = toggle(settings.showSystemControls, (v) => {
@@ -1317,6 +1331,8 @@ function generalSection(): HTMLElement {
     if (document.activeElement !== volume) volume.value = String(settings.soundVolume);
     windowsBehavior?.sync();
     legacyBehavior?.sync();
+    edge.value = settings.islandEdge === "left" ? "left" : "top";
+    offset.disabled = edge.value === "left";
     if (document.activeElement !== offset) offset.value = String(clampOffset(settings.islandVerticalOffset));
   };
   volume.addEventListener("blur", () => generalSync?.());
@@ -1418,13 +1434,37 @@ function wardrobeSection(signal: AbortSignal): HTMLElement {
   const note = h("span", { class: "hint" });
   const grid = h("div", { class: "wardrobe-set" });
   const buttons = new Map<OutfitSelection, HTMLButtonElement>();
-
-  const nameOf = (sel: OutfitSelection) => (isSkinSelection(sel) ? skinLabel(sel) : t(OUTFIT_KEYS[sel]));
+  const target = h("select", { id: "wardrobe-target" },
+    h("option", { value: "", text: t("Shared outfit") }),
+    ...availablePills().filter((pill) => !isComingSoon(pill.id))
+      .map((pill) => h("option", { value: pill.id, text: pill.name })),
+  );
+  if (HOST_OS === "windows") {
+    target.append(h("option", { value: "ponto", text: "Ponto Meu" }), h("option", { value: "opens", text: "Opnes" }));
+  }
+  const inherit = h("button", { type: "button", text: t("Use shared outfit"), onclick: () => {
+    const outfits = { ...settings.mochiOutfits };
+    delete outfits[target.value];
+    settings.mochiOutfits = outfits;
+    void save();
+    refresh();
+  } });
+  const applyAll = h("button", { type: "button", text: t("Apply outfit to all"), onclick: () => {
+    settings.mochiOutfits = {};
+    void save();
+    refresh();
+  } });
   const refresh = () => {
-    const current = parseOutfit(settings.mochiOutfit);
+    const id = target.value;
+    const current = mochiOutfitSelection(settings, id);
     for (const [sel, button] of buttons) button.classList.toggle("on", sel === current);
     note.textContent = wardrobeHeader(null, current, new Date());
+    inherit.hidden = !id;
+    inherit.disabled = !Object.hasOwn(settings.mochiOutfits, id);
+    applyAll.hidden = Boolean(id);
+    applyAll.disabled = Object.keys(settings.mochiOutfits).length === 0;
   };
+  target.addEventListener("change", refresh);
   const draw = () => {
     clear(grid);
     buttons.clear();
@@ -1437,10 +1477,12 @@ function wardrobeSection(signal: AbortSignal): HTMLElement {
       paintFitted(canvas, dpr, Math.round(3 * dpr), (ctx) => {
         drawWardrobeIcon(ctx, ICON, sel, season, WARDROBE_STRINGS.autoBadge);
       });
-      const button = h("button", { class: "wardrobe-pick", title: nameOf(sel), "aria-label": nameOf(sel) },
-        canvas, h("span", { text: nameOf(sel) }));
+      const name = outfitLabel(sel);
+      const button = h("button", { class: "wardrobe-pick", title: name, "aria-label": name },
+        canvas, h("span", { text: name }));
       button.addEventListener("click", () => {
-        settings.mochiOutfit = sel;
+        if (target.value) settings.mochiOutfits = { ...settings.mochiOutfits, [target.value]: sel };
+        else settings.mochiOutfit = sel;
         void save();
         refresh();
       });
@@ -1451,7 +1493,7 @@ function wardrobeSection(signal: AbortSignal): HTMLElement {
   };
 
   signal.addEventListener("abort", onSkinsChange(draw), { once: true });
-  void loadUserSkins();
+  void watchUserSkins(signal);
   declaredViews.push(refresh);
   draw();
   const folder = h("div", { class: "row" },
@@ -1459,7 +1501,9 @@ function wardrobeSection(signal: AbortSignal): HTMLElement {
     h("button", { text: t("Open skins folder"), onclick: () => void Bridge.openSkinsFolder() }),
     h("span", { class: "hint", text: t("Drop a skin file (.json) in it: it shows up here by itself.") }),
   );
-  return h("section", {}, h("h2", {}, h("span", { text: t("Wardrobe") }), note), grid, folder);
+  return h("section", {}, h("h2", {}, h("span", { text: t("Wardrobe") }), note),
+    h("div", { class: "row" }, h("label", { for: target.id, text: t("Mochi to dress") }), target, inherit, applyAll),
+    grid, folder);
 }
 
 /**
@@ -1767,7 +1811,7 @@ function applyLanguage() {
 
 function applyDirection() {
   document.documentElement.dir = isRtl() ? "rtl" : "ltr";
-  document.title = "Coucou";
+  document.title = APP_NAME;
 }
 
 // ── Boot ──────────────────────────────────────────────────────────────────────

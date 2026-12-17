@@ -1,6 +1,6 @@
 // App state — mirror of AppState.swift (the parts the island needs).
 
-import type { BotEmoteName, BotStateName, IslandMode, IslandViewName } from "./layout";
+import type { BotEmoteName, BotStateName, IslandEdge, IslandMode, IslandViewName } from "./layout";
 import type { EyeShape } from "../mochi/engine";
 import {
   DEFAULT_MAIN_PILL, HOST_OS, availablePills, orderPills, pillDefinition, sanitizeDeclared,
@@ -127,6 +127,7 @@ export interface Settings {
   /** What the closed island shows at the top of the screen (see core/closed.ts). */
   closedIsland: string;
   islandVerticalOffset: number;
+  islandEdge: IslandEdge;
   absenceInterval: number;
   /** Declared pills next to the main one (at most 4), in the order they were added. */
   activeIntegrations: string[];
@@ -163,6 +164,8 @@ export interface Settings {
    * Same raw values as the Mac's "mochiOutfit"; read it through parseOutfit.
    */
   mochiOutfit: string;
+  /** Outfits chosen for individual pills or integration panels, keyed by their stable ID. */
+  mochiOutfits: Record<string, string>;
   /**
    * A colour of the user's own for a pill's Mochi, by pill ID ("#RRGGBB").
    * Empty means the catalog's colours; read it through core/pill-colors.ts.
@@ -221,6 +224,7 @@ export const DEFAULT_SETTINGS: Settings = {
   clickOpensWindow: false,
   closedIsland: "mochi",
   islandVerticalOffset: 0,
+  islandEdge: "top",
   absenceInterval: 180,
   activeIntegrations: [
     "integration_resend", "integration_n8n", "integration_vercel", "integration_github",
@@ -242,6 +246,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customUrl: "",
   shortcuts: {},
   mochiOutfit: DEFAULT_OUTFIT,
+  mochiOutfits: {},
   pillColors: {},
   language: "",
 };
@@ -623,6 +628,6 @@ class AppState {
   }
 }
 
-export type OverviewPanel = "launcher" | "system" | "pulso" | "opens" | "game" | "ponto";
+export type OverviewPanel = "launcher" | "system" | "pulso" | "opens" | "game" | "ponto" | "taiga" | "agenda" | "media";
 
 export const State = new AppState();

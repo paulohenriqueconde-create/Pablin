@@ -1085,14 +1085,11 @@ async fn visual_media(chat: &str, message_id: &str) -> Option<Arc<media::Visual>
 
 async fn audio_media(chat: &str, message_id: &str) -> Option<Vec<u8>> {
     let chat = model::normalized(chat);
-    let mut chat_changes = media::subscribe();
-    let _download = tokio::select! {
-        _ = chat_changes.changed() => return None,
-        lock = media::DOWNLOAD.lock() => lock,
-    };
+    // The command belongs to the island. Authorize media by the current inbox
+    // and connection so a click can finish after the conversation is closed.
     let (provider, generation, digest, stored_mime) = {
         let c = ctl();
-        if c.open_chat.as_deref() != Some(chat.as_str()) || c.link != LinkState::Connected || chat_changes.has_changed().ok()? {
+        if c.link != LinkState::Connected {
             return None;
         }
         let message = c.inbox.conversations.get(&chat)?.messages.iter()
@@ -1102,17 +1099,20 @@ async fn audio_media(chat: &str, message_id: &str) -> Option<Vec<u8>> {
         }
         (c.provider.clone()?, c.generation, message.audio_sha256, message.audio_mime.clone())
     };
-    let (bytes, mime) = tokio::select! {
-        _ = chat_changes.changed() => return None,
-        data = provider.audio_media(&chat, message_id) => data?,
-    };
+    let _download = media::DOWNLOAD.lock().await;
+    {
+        let c = ctl();
+        if c.generation != generation || c.link != LinkState::Connected {
+            return None;
+        }
+    }
+    let (bytes, mime) = provider.audio_media(&chat, message_id).await?;
     if digest.is_some_and(|expected| ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref() != expected) {
         return None;
     }
     let data = media::audio_response(bytes, stored_mime.as_deref().or(mime.as_deref()))?;
     let c = ctl();
-    (c.generation == generation && c.open_chat.as_deref() == Some(chat.as_str())
-        && c.link == LinkState::Connected && !chat_changes.has_changed().ok()?).then_some(data)
+    (c.generation == generation && c.link == LinkState::Connected).then_some(data)
 }
 
 /// Sends a reply: only to a conversation already in the inbox, one at a time, a few a minute, and

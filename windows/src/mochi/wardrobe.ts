@@ -74,6 +74,17 @@ export function parseOutfit(raw: unknown): OutfitSelection {
   return DEFAULT_OUTFIT;
 }
 
+interface OutfitPreferences {
+  mochiOutfit: string;
+  mochiOutfits?: Readonly<Record<string, string>>;
+}
+
+export function mochiOutfitSelection(settings: OutfitPreferences, id?: string): OutfitSelection {
+  const own = id ? settings.mochiOutfits?.[id] : undefined;
+  if (typeof own === "string" && (SELECTION_SET.has(own) || isSkinSelection(own))) return parseOutfit(own);
+  return parseOutfit(settings.mochiOutfit);
+}
+
 /** Easter Sunday of `year` (Meeus/Jones/Butcher), as [month 1–12, day]. */
 export function easterDate(year: number): [number, number] {
   const a = year % 19;

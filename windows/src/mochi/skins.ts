@@ -364,9 +364,18 @@ for (const [id, skin] of skinsFrom(BUNDLED_SKINS)) bundled.set(id, skin);
 /** Replaces the skins read from the user's folder, and tells whoever listens. */
 export function setUserSkins(list: readonly unknown[]): void {
   const next = skinsFrom(list);
-  const same = next.size === user.size && [...next.keys()].every((id) => user.has(id));
+  let changed = next.size !== user.size;
+  for (const [id, skin] of next) {
+    const previous = user.get(id);
+    if (previous && JSON.stringify(previous) === JSON.stringify(skin)) {
+      // Stable identity keeps the rendered accessory layers cached.
+      next.set(id, previous);
+    } else {
+      changed = true;
+    }
+  }
   user = next;
-  if (!same) for (const fn of [...listeners]) fn();
+  if (changed) for (const fn of [...listeners]) fn();
 }
 
 export function onSkinsChange(fn: () => void): () => void {

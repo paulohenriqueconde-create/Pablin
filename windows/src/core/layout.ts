@@ -3,6 +3,7 @@
 // macOS app's points.
 
 export type IslandMode = "hidden" | "compact" | "expanded";
+export type IslandEdge = "top" | "left";
 
 export type IslandViewName =
   | "overview"
@@ -63,6 +64,10 @@ export const NOTCH_W = 184;
 export const NOTCH_H = 32;
 export const COMPACT_W = 288; // NOTCH_W + 104
 export const EXPANDED_W = 640;
+export const SIDE_BUBBLE_SIZE = 50;
+export const SIDE_CLOCK_H = 36;
+export const TAIGA_W = 900;
+export const TAIGA_H = 340;
 
 export const ROUNDED_CORNER = 14; // hidden / compact
 export const EXPANDED_CORNER = 22;
@@ -122,19 +127,47 @@ export function islandSize(
   mode: IslandMode,
   view: IslandViewName,
   chatCount = 0,
+  edge: IslandEdge = "top",
+  taiga = false,
+  viewport = { w: TAIGA_W, h: TAIGA_H },
 ): { w: number; h: number } {
   switch (mode) {
     case "hidden":
+      if (edge === "left") return { w: 0, h: SIDE_BUBBLE_SIZE };
       // No notch to hide inside on a PC: the island retracts to zero height and
       // slides into the top edge of the screen instead of sitting there as a bar.
       return { w: NOTCH_W, h: 0 };
     case "compact":
+      if (edge === "left") return { w: SIDE_BUBBLE_SIZE, h: SIDE_BUBBLE_SIZE };
       return { w: COMPACT_W, h: NOTCH_H };
     case "expanded": {
+      if (taiga && view === "overview") return { w: Math.min(TAIGA_W, viewport.w), h: Math.min(TAIGA_H, viewport.h) };
       const h = view === "prompt" ? chatPromptHeight(chatCount) : VIEW_LAYOUTS[view].height;
       return { w: EXPANDED_W, h };
     }
   }
+}
+
+export function islandOrigin(edge: IslandEdge, box: { w: number; h: number }, viewport: { w: number; h: number }) {
+  return edge === "left"
+    ? { x: 0, y: (viewport.h - box.h) / 2 }
+    : { x: (viewport.w - box.w) / 2, y: 0 };
+}
+
+/** Match the window region for folded Windows pills, including the anchored edge. */
+export function islandContainsPoint(
+  rect: { x: number; y: number; w: number; h: number },
+  x: number, y: number, margin: number, radius = 0, corners: IslandEdge | "round" = "top",
+): boolean {
+  if (rect.w <= 0 || rect.h <= 0) return false;
+  const dx = x - rect.x;
+  const dy = y - rect.y;
+  if (radius <= 0) return dx >= -margin && dx <= rect.w + margin && dy >= -margin && dy <= rect.h + margin;
+  if (dx < 0 || dx >= rect.w || dy < 0 || dy >= rect.h) return false;
+  const r = Math.min(radius, rect.w / (corners === "left" ? 1 : 2), rect.h / (corners === "top" ? 1 : 2));
+  const curveX = Math.max(corners === "left" ? 0 : r - dx, dx - (rect.w - r));
+  const curveY = Math.max(corners === "top" ? 0 : r - dy, dy - (rect.h - r));
+  return Math.max(0, curveX) ** 2 + Math.max(0, curveY) ** 2 <= r ** 2;
 }
 
 export interface BotPlacement {

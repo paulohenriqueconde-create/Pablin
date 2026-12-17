@@ -76,20 +76,24 @@ export function buildWardrobe(actions: ViewActions): ViewHost {
   const syncSkins = () => {
     const want = new Set(skinSelections() as OutfitSelection[]);
     for (const [sel, { button }] of items) {
-      if (isSkinSelection(sel) && !want.has(sel)) {
+      if (!sel.startsWith("skin:")) continue;
+      if (!want.has(sel)) {
         button.remove();
         items.delete(sel);
-        drawn.delete(sel);
+      } else {
+        button.title = skinLabel(sel);
+        button.setAttribute("aria-label", button.title);
       }
+      drawn.delete(sel);
     }
     for (const sel of want) if (!items.has(sel)) addItem(sel);
   };
   syncSkins();
   onSkinsChange(() => {
     syncSkins();
-    State.notify();
+    if (hovered && hovered.startsWith("skin:") && !isSkinSelection(hovered)) actions.previewOutfit(null);
   });
-  let lastReload = 0;
+  let wasOpen = false;
 
   /** Icons are drawn once; only "auto" changes, with the season and its badge's language. */
   const drawIcons = () => {
@@ -117,12 +121,9 @@ export function buildWardrobe(actions: ViewActions): ViewHost {
   return {
     el,
     sync() {
-      // The user's folder is read again now and then while the wardrobe is open:
-      // a skin dropped there shows up without restarting.
-      if (State.view === "wardrobe" && Date.now() - lastReload > 3000) {
-        lastReload = Date.now();
-        void loadUserSkins();
-      }
+      const open = State.mode === "expanded" && State.view === "wardrobe";
+      if (open && !wasOpen) void loadUserSkins();
+      wasOpen = open;
       drawIcons();
       // The island drops the preview when the view closes: so does the hover.
       if (State.wardrobePreview == null) hovered = null;

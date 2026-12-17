@@ -17,6 +17,9 @@
 
 import MAC from "./strings.json";
 import EXTRA from "./extra.json";
+import tauriConfig from "../../src-tauri/tauri.conf.json";
+
+export const APP_NAME = globalThis.navigator?.userAgent?.includes("Linux") ? "Coucou" : tauriConfig.productName;
 
 export const LANGUAGE_CODES = ["en", "zh-Hans", "hi", "es", "ar", "fr", "bn", "pt-BR", "ru", "id", "de", "tr", "ko", "ja"] as const;
 export type Language = (typeof LANGUAGE_CODES)[number];
@@ -127,8 +130,13 @@ export function applyDocumentLanguage() {
 }
 
 function interpolate(text: string, vars?: Vars): string {
-  if (!vars) return text;
-  return text.replace(/\{(\w+)\}/g, (m, name: string) => (name in vars ? String(vars[name]) : m));
+  // The shared catalog still names the original app, voice phrase, and helper apps.
+  const branded = APP_NAME === "Coucou" ? text : text.replace(
+    /\bOK\s+Coucou\b|\bCoucou (?:Brain|for Android)\b|\bCoucou\b/g,
+    (match) => match === "Coucou" ? APP_NAME : match,
+  );
+  if (!vars) return branded;
+  return branded.replace(/\{(\w+)\}/g, (m, name: string) => (name in vars ? String(vars[name]) : m));
 }
 
 function pluralRule(lang: Language, count: number): Intl.LDMLPluralRule {

@@ -131,6 +131,8 @@ pub const INTERNAL_KEYS: &[&str] = &[
     "spotify-web-credential",
     #[cfg(windows)]
     "ponto-meu-credential",
+    #[cfg(windows)]
+    "taiga-refresh-token",
     "pulso-credential",
     "opens-credential",
 ];

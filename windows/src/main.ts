@@ -3,13 +3,17 @@
 import "./style.css";
 import "./mochi/minibots.css";
 import "./views/ponto.css";
+import "./views/taiga.css";
+import "./views/agenda.css";
 import { Bridge, IS_TAURI, onEvent } from "./core/bridge";
+import { dueAgendaItems } from "./core/agenda";
 import { Sound } from "./core/sound";
 import { State, type Settings } from "./core/state";
 import type { GameModeSnapshot } from "./core/gamemode";
 import { Island } from "./island/island";
 import { registerHookHandlers } from "./island/hooks";
-import { loadUserSkins } from "./mochi/skin-loader";
+import { loadUserSkins, watchUserSkins } from "./mochi/skin-loader";
+import { onSkinsChange, skinFor } from "./mochi/skins";
 import { registerPhoneLink } from "./island/phone-link";
 import { registerIntegrationHandlers, refreshConfigured } from "./island/integrations";
 import { registerShortcutHandlers } from "./island/shortcuts";
@@ -58,7 +62,8 @@ async function main() {
   if (boot) {
     State.settings = { ...State.settings, ...boot.settings };
   }
-  void loadUserSkins(); // the user's own skins (<config>/skins), for a chosen skin
+  onSkinsChange(() => State.notify());
+  void watchUserSkins();
   // A language change redraws the island in place: the texts given as tl(…)
   // relabel themselves (views/dom.ts) and the views redraw the rest on this
   // sync. Nothing is rebuilt, so tasks, steps and the chat stay as they are.
@@ -79,6 +84,20 @@ async function main() {
   await onEvent<{ x: number; y: number }>("cursor-global", ({ x, y }) => island.onGlobalCursor(x, y));
   await onEvent<null>("closed-hover", () => island.wakeFromClosed());
   if (State.os === "windows") {
+    let agendaRead = 0;
+    const syncAgenda = async () => {
+      const request = ++agendaRead;
+      try {
+        const items = await Bridge.agendaList();
+        if (agendaRead !== request) return;
+        const due = dueAgendaItems(items, Date.now());
+        island.setAgendaReminder(due[0]?.title ?? null, due.length);
+      } catch {
+        // The Agenda page reports read errors. Keep any visible reminder until it can be verified again.
+      }
+    };
+    await onEvent("agenda-changed", () => void syncAgenda());
+    void syncAgenda();
     await onEvent<null>("island-outside-click", () => island.fsm.outsideClick());
     let receivedMediaEvent = false;
     await onEvent<CompactMedia | null>("compact-media", (media) => {
@@ -179,7 +198,16 @@ async function main() {
   // The settings window writes preferences; apply them here without a restart.
   await onEvent<Settings>("settings-changed", (s) => {
     const previousMain = State.mainPillId;
-    State.settings = { ...State.settings, ...s };
+    const previous = State.settings;
+    State.settings = { ...previous, ...s };
+    const { mochiOutfit, mochiOutfits } = State.settings;
+    const newlySelected = Object.entries(mochiOutfits)
+      .filter(([id, outfit]) => previous.mochiOutfits[id] !== outfit)
+      .map(([, outfit]) => outfit);
+    if (previous.mochiOutfit !== mochiOutfit) newlySelected.push(mochiOutfit);
+    if (newlySelected.some((outfit) => outfit.startsWith("skin:") && !skinFor(outfit))) {
+      void loadUserSkins();
+    }
     applyLanguage();
     island.applySettings();
     State.loadIntegrationTasks();

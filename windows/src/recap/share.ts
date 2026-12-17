@@ -4,7 +4,7 @@
 
 import { BotEngine } from "../mochi/engine";
 import { formatCount, formatDuration, weekRangeLabel, type WeeklySummary } from "./summary";
-import { t } from "../i18n/i18n";
+import { APP_NAME, t } from "../i18n/i18n";
 import { SCRIPT_FONTS } from "../core/fonts";
 
 export const SHARE_W = 1080;
@@ -30,7 +30,7 @@ const T = {
   get longestSession() { return t("Longest session"); },
   get approved() { return t("Approved"); },
   get denied() { return t("Denied"); },
-  footer: "Coucou · github.com/Louis-CFM/coucou",
+  footer: `${APP_NAME} · github.com/paulohenriqueconde-create/Pablin`,
 };
 
 /**
@@ -191,7 +191,7 @@ export function renderShareImage(s: WeeklySummary, hideProjects: boolean): HTMLC
   x.fillStyle = INK;
   x.textAlign = "center";
   font(x, 900, 52);
-  x.fillText("Coucou", cx, y);
+  x.fillText(APP_NAME, cx, y);
   y += 62 + 6;
 
   x.fillStyle = DIM;

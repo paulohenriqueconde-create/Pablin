@@ -1,0 +1,126 @@
+{
+  "id": "webrotaMochi",
+  "name": "WebRota Mascot",
+  "names": { "pt-BR": "WebRota" },
+  "kind": "face",
+  "layer": "front",
+  "_about": "Capacete laranja com antena, fones laterais e o símbolo de sinal da WebRota para o Mochi.",
+  "vars": {
+    "sv": "sin(yaw)",
+    "cv": "cos(yaw)",
+    "hx": "sin(yaw)*rx*0.25",
+    "k": "0.95 + 0.05*cos(yaw)"
+  },
+  "shapes": [
+    {
+      "type": "ellipse",
+      "layer": "behind",
+      "x": "0 - rx*1.28 + hx*0.4",
+      "y": "0 - ry*0.12",
+      "w": "rx*0.28",
+      "h": "ry*0.52",
+      "fill": "#FFFFFF",
+      "stroke": "#E2E8F0",
+      "lineWidth": 1.2
+    },
+    {
+      "type": "ellipse",
+      "layer": "behind",
+      "x": "0 - rx*1.24 + hx*0.4",
+      "y": "0 - ry*0.02",
+      "w": "rx*0.14",
+      "h": "ry*0.32",
+      "fill": "#FF7A00"
+    },
+    {
+      "type": "ellipse",
+      "layer": "behind",
+      "x": "rx*1.00 + hx*0.4",
+      "y": "0 - ry*0.12",
+      "w": "rx*0.28",
+      "h": "ry*0.52",
+      "fill": "#FFFFFF",
+      "stroke": "#E2E8F0",
+      "lineWidth": 1.2
+    },
+    {
+      "type": "ellipse",
+      "layer": "behind",
+      "x": "rx*1.10 + hx*0.4",
+      "y": "0 - ry*0.02",
+      "w": "rx*0.14",
+      "h": "ry*0.32",
+      "fill": "#FF7A00"
+    },
+    {
+      "type": "poly",
+      "points": [
+        ["hx - rx*0.08", "0 - ry - R*0.32"],
+        ["hx + rx*0.08", "0 - ry - R*0.32"],
+        ["hx - rx*0.42*cv", "0 - ry - R*1.28"],
+        ["hx - rx*0.48*cv", "0 - ry - R*1.24"]
+      ],
+      "fill": "#475569",
+      "stroke": "#334155",
+      "lineWidth": 0.8
+    },
+    {
+      "type": "ellipse",
+      "x": "hx - rx*0.46*cv",
+      "y": "0 - ry - R*1.28",
+      "w": "rx*0.08",
+      "h": "R*0.08",
+      "fill": "#334155"
+    },
+    {
+      "type": "poly",
+      "points": [
+        ["hx - rx*1.06*cv", "0 - ry*0.24"],
+        ["hx - rx*0.96*cv", "0 - ry*0.72"],
+        ["hx - rx*0.62*cv", "0 - ry*1.06"],
+        ["hx", "0 - ry*1.18"],
+        ["hx + rx*0.62*cv", "0 - ry*1.06"],
+        ["hx + rx*0.96*cv", "0 - ry*0.72"],
+        ["hx + rx*1.06*cv", "0 - ry*0.24"],
+        ["hx + rx*0.72*cv", "0 - ry*0.32"],
+        ["hx + rx*0.44*cv", "0 - ry*0.56"],
+        ["hx", "0 - ry*0.44"],
+        ["hx - rx*0.44*cv", "0 - ry*0.56"],
+        ["hx - rx*0.72*cv", "0 - ry*0.32"]
+      ],
+      "fill": {
+        "gradient": ["#FF8800", "#FF5500"],
+        "from": ["hx", "0 - ry*1.15"],
+        "to": ["hx", "0 - ry*0.3"]
+      },
+      "stroke": "#EA580C",
+      "lineWidth": 1.2
+    },
+    {
+      "type": "ellipse",
+      "x": "hx - rx*0.08*cv",
+      "y": "0 - ry*0.64",
+      "w": "rx*0.14",
+      "h": "R*0.14",
+      "fill": "#FFFFFF"
+    },
+    {
+      "type": "ellipse",
+      "x": "hx - rx*0.14*cv",
+      "y": "0 - ry*0.82",
+      "w": "rx*0.28",
+      "h": "R*0.28",
+      "stroke": "#FFFFFF",
+      "lineWidth": "R*0.07"
+    },
+    {
+      "type": "ellipse",
+      "x": "hx - rx*0.22*cv",
+      "y": "0 - ry*0.96",
+      "w": "rx*0.44",
+      "h": "R*0.44",
+      "stroke": "#FFFFFF",
+      "lineWidth": "R*0.07"
+    }
+  ]
+}

@@ -13,11 +13,46 @@ import {
 } from "../src/core/whatsapp.ts";
 import { handlePillEvent, registerWhatsAppHandlers } from "../src/island/whatsapp.ts";
 import { buildWhatsAppCard } from "../src/views/whatsapp.ts";
+import { buildWhatsAppAudio } from "../src/views/whatsapp-audio.ts";
+import { Bridge } from "../src/core/bridge.ts";
 import { pillDefinition } from "../src/core/pills.ts";
 import { DEFAULT_SETTINGS, State } from "../src/core/state.ts";
 import { lookup, setLanguage } from "../src/i18n/i18n.ts";
 
 installFakeDom();
+
+test("a voice message keeps playing when its chat closes, including during download", async (t) => {
+  let finishDownload;
+  const download = t.mock.method(Bridge, "whatsappDownloadAudio",
+    () => new Promise((resolve) => { finishDownload = resolve; }));
+  const audio = buildWhatsAppAudio(() => true);
+  const media = audio.el;
+  media.paused = true;
+  media.load = () => {};
+  media.play = async () => { media.paused = false; media.fire("play"); };
+  media.pause = () => { media.paused = true; media.fire("pause"); };
+  audio.start("first-chat", Promise.resolve());
+  const bubble = audio.player("voice-1", 14);
+  bubble.find("BUTTON")[0].onclick();
+  await Promise.resolve();
+  assert.equal(download.mock.callCount(), 1);
+
+  audio.reset();
+  const mime = new TextEncoder().encode("audio/ogg");
+  finishDownload(Uint8Array.of(mime.length, ...mime, 1).buffer);
+  await new Promise(setImmediate);
+  assert.equal(media.paused, false);
+
+  audio.start("second-chat", Promise.resolve());
+  assert.equal(audio.player("voice-1", 14).find("BUTTON")[0].title, "Reproduzir áudio");
+  audio.reset();
+  audio.start("first-chat", Promise.resolve());
+  assert.equal(audio.player("voice-1", 14).find("BUTTON")[0].title, "Pausar áudio");
+  assert.equal(download.mock.callCount(), 1);
+
+  audio.stop();
+  assert.equal(media.paused, true);
+});
 
 const NOW = 1_800_000_000_000;
 

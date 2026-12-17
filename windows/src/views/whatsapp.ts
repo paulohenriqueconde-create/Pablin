@@ -73,7 +73,9 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
   const media = buildWhatsAppMedia(messages, syncComposing);
   const audio = buildWhatsAppAudio(() => Boolean(openChat) && !State.paused && !document.hidden &&
     WhatsApp.view.on && !WhatsApp.view.down && WhatsApp.view.link.state === "connected");
-  const history = h("div", { class: "wa-history" }, messages, media.el, audio.el);
+  // The conversation is removed when navigating. Keep the media element in the island document.
+  document.body.append(audio.el);
+  const history = h("div", { class: "wa-history" }, messages, media.el);
   const field = h("textarea", { class: "wa-field", rows: "1", spellcheck: "true" }) as HTMLTextAreaElement;
   const sendBtn = h("button", { class: "wa-send", title: tl("Send") }, svg(ICONS.arrowUp, 12, { fill: "#0B0C0E" }));
   const reply = h("div", { class: "wa-reply" }, field, sendBtn);
@@ -84,6 +86,7 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
 
   let openChat: string | null = null;
   let openGeneration: number | undefined;
+  let audioGeneration = WhatsApp.view.generation;
   let lastConversation: WaConversation | undefined;
   const drafts = new Map<string, string>();
   const optimistic = new Map<string, { message: WaMessage; generation: number | undefined }>();
@@ -193,6 +196,9 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
 
   // Leaving the card (another pill, another view, the island folded) closes the conversation.
   State.subscribe(() => {
+    if (State.paused || !WhatsApp.view.on || audioGeneration !== WhatsApp.view.generation ||
+        WhatsApp.view.link.state === "needsQr" || WhatsApp.view.link.state === "unauthorized") audio.stop();
+    audioGeneration = WhatsApp.view.generation;
     if (openChat == null) return;
     if (State.mode !== "expanded" || State.view !== "overview" || State.focusTask?.id !== WHATSAPP_ID ||
         State.visibleOverviewPanel || State.showingPlanDetail || !WhatsApp.view.on || openGeneration !== WhatsApp.view.generation) {
@@ -200,7 +206,10 @@ export function buildWhatsAppCard(host: WhatsAppCardHost): WhatsAppCard {
     } else audio.syncAvailability();
   });
   document.addEventListener?.("visibilitychange", audio.syncAvailability);
-  window.addEventListener?.("pagehide", close);
+  window.addEventListener?.("pagehide", () => {
+    audio.stop();
+    close();
+  });
 
   function syncComposing() {
     State.whatsappComposing = openChat != null && (field.value.length > 0 || document.activeElement === field);

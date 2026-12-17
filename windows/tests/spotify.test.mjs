@@ -13,11 +13,27 @@ import {
 } from "../src/core/spotify.ts";
 import { BotEngine, danceTransform, stepDanceLevel } from "../src/mochi/engine.ts";
 import { registerSpotifyHandlers } from "../src/island/spotify.ts";
-import { buildSpotifyCard } from "../src/views/spotify.ts";
+import { buildSpotifyCard, buildSystemMediaCard } from "../src/views/spotify.ts";
 import { DEFAULT_SETTINGS, State } from "../src/core/state.ts";
 import { lookup, setLanguage } from "../src/i18n/i18n.ts";
 
 installFakeDom();
+
+test("the expanded system media card keeps a paused track and controls its own session", async (context) => {
+  const { Bridge } = await import("../src/core/bridge.ts");
+  const control = context.mock.method(Bridge, "compactMediaControl", async () => true);
+  const media = { title: "A faixa", artist: "Artista", source: "MediaPlayer", playing: true };
+  const card = buildSystemMediaCard(() => media);
+  card.sync();
+  const toggle = card.el.find("BUTTON")[1];
+  assert.equal(toggle.title, "Pause");
+  media.playing = false;
+  card.sync();
+  assert.match(card.el.textContent, /A faixa/);
+  assert.equal(toggle.title, "Play");
+  toggle.fire("click");
+  assert.deepEqual(control.mock.calls[0].arguments, ["MediaPlayer", "playPause"]);
+});
 
 const track = (over = {}) => ({
   id: "spotify:track:abc", title: "Get Lucky", artist: "Daft Punk", album: "Random Access Memories",

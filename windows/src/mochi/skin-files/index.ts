@@ -29,11 +29,12 @@ import strawHat from "./strawHat.json";
 import topHat from "./topHat.json";
 import watermelon from "./watermelon.json";
 import watermelonSlice from "./watermelonSlice.json";
+import webrotaMochi from "./webrotaMochi.json";
 
 export const BUNDLED_SKINS: readonly unknown[] = [
   topHat, cap, heartsHeadband, strawHat,
   scarf, bowTie, cape, angelWings, blush, mustache, headphones,
   dog, cat, bear, pig, duck,
   watermelon, watermelonSlice, orange, strawberry, apple, kiwi,
-  ghost, robot, alien, snowman,
+  ghost, robot, alien, snowman, webrotaMochi,
 ];

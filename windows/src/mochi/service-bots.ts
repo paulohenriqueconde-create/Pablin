@@ -1,4 +1,6 @@
 import { createMiniBot } from "./minibots";
+import { SPOTIFY_ID } from "../core/spotify";
+import { WHATSAPP_ID } from "../core/whatsapp";
 
 export const SERVICE_MOCHI_COLORS = {
   spotify: "#1DB954",
@@ -8,6 +10,12 @@ export const SERVICE_MOCHI_COLORS = {
 } as const;
 
 export type ServiceMochi = keyof typeof SERVICE_MOCHI_COLORS;
+export const SERVICE_MOCHI_IDS: Record<ServiceMochi, string> = {
+  spotify: SPOTIFY_ID,
+  whatsapp: WHATSAPP_ID,
+  ponto: "ponto",
+  opens: "opens",
+};
 type SvgAttrs = Record<string, string | number>;
 
 function svgElement<K extends keyof SVGElementTagNameMap>(tag: K, attrs: SvgAttrs): SVGElementTagNameMap[K] {
@@ -57,7 +65,7 @@ export function serviceBadge(service: ServiceMochi): SVGSVGElement {
 
 /** The animated Mochi used by the other pills, with a service badge. */
 export function createServiceMochi(service: ServiceMochi, size = 26, playing = false): HTMLElement {
-  const mochi = createMiniBot({ color: SERVICE_MOCHI_COLORS[service], state: "idle" }, size);
+  const mochi = createMiniBot({ color: SERVICE_MOCHI_COLORS[service], state: "idle" }, size, SERVICE_MOCHI_IDS[service]);
   mochi.classList.add("service-mochi", `service-mochi--${service}`);
   mochi.classList.toggle("is-playing", playing && service === "spotify");
   mochi.setAttribute("aria-hidden", "true");

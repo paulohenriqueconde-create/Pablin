@@ -38,10 +38,19 @@ const nowhere = new Proxy(function () {}, {
 window.addEventListener = noop;
 document.addEventListener = noop;
 globalThis.requestAnimationFrame = () => 0;
+globalThis.Path2D = nowhere;
+const canvasContext = new Proxy(nowhere, {
+  get: (target, key) => key === "getImageData"
+    ? (_x, _y, width, height) => ({ data: new Uint8ClampedArray(width * height * 4) })
+    : Reflect.get(target, key),
+});
 const make = document.createElement.bind(document);
 document.createElement = (tag) => {
   const el = make(tag);
-  if (tag === "canvas") el.getContext = () => nowhere;
+  if (tag === "canvas") {
+    el.getContext = () => canvasContext;
+    el.toDataURL = () => "data:image/png;base64,";
+  }
   return el;
 };
 internals.metadata = { currentWindow: { label: "island" }, currentWebview: { label: "island", windowLabel: "island" } };

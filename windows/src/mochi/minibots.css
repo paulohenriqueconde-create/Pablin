@@ -26,7 +26,7 @@
 .mochi-css-breath {
   transform-box: view-box;
   transform-origin: 50% 55%;
-  animation: mochi-css-breathe 2.85s ease-in-out var(--mochi-css-phase, 0s) infinite;
+  animation: mochi-css-breathe 3.15s ease-in-out var(--mochi-css-phase, 0s) infinite;
 }
 
 .mochi-css-gaze {
@@ -46,13 +46,21 @@
 .mochi-css.is-playing .mochi-css-dance {
   transform-box: view-box;
   transform-origin: 50% 85%;
-  animation: mochi-css-dance 1.05s ease-in-out var(--mochi-css-phase, 0s) infinite;
+  animation: mochi-css-dance 1.08s cubic-bezier(0.34, 0, 0.27, 1) var(--mochi-css-phase, 0s) infinite;
 }
 
 .mochi-document-hidden,
+.ambient-motion-paused,
 .view:not(.on),
-#views.hidden-by-upload {
+#views.hidden-by-upload,
+#content[inert] {
   --mochi-css-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mochi-css-art g:is(.mochi-css-breath, .mochi-css-gaze, .mochi-css-blink, .mochi-css-dance) {
+    animation: none !important;
+  }
 }
 
 .mochi-css-art g:is(.mochi-css-breath, .mochi-css-gaze, .mochi-css-blink, .mochi-css-dance) {
@@ -60,8 +68,8 @@
 }
 
 @keyframes mochi-css-breathe {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-1px); }
+  0%, 100% { transform: none; }
+  47% { transform: translateY(-1.6px) scale(0.993, 1.022); }
 }
 
 @keyframes mochi-css-look {
@@ -76,8 +84,8 @@
 }
 
 @keyframes mochi-css-dance {
-  0%, 100% { transform: translate(0, 0) rotate(-2deg); }
-  30% { transform: translate(2px, -5px) rotate(2deg); }
-  53% { transform: translate(0, 0) rotate(2deg); }
-  79% { transform: translate(-2px, -5px) rotate(-2deg); }
+  0%, 100% { transform: translateY(0) rotate(-2deg) scale(1.015, 0.985); }
+  26% { transform: translate(2px, -4px) rotate(2deg); }
+  52% { transform: rotate(2deg) scale(1.015, 0.985); }
+  77% { transform: translate(-2px, -4px) rotate(-2deg); }
 }

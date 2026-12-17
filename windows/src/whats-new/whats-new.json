@@ -2,6 +2,46 @@
   "about": "What's new, shown once in the island after Coucou updates itself (src/whats-new/). Every Windows and Linux release adds its entry here, in the 14 languages: 1 to 4 items, a short title and one line each, an icon from scripts/test-whats-new.py. python3 scripts/test-whats-new.py checks it.",
   "releases": [
     {
+      "version": "0.8.4",
+      "items": [
+        {
+          "icon": "update",
+          "title": {
+            "en": "Pablin for Windows",
+            "zh-Hans": "Windows 版 Pablin",
+            "hi": "Windows के लिए Pablin",
+            "es": "Pablin para Windows",
+            "ar": "Pablin لنظام Windows",
+            "fr": "Pablin pour Windows",
+            "bn": "Windows-এর জন্য Pablin",
+            "pt-BR": "Pablin para Windows",
+            "ru": "Pablin для Windows",
+            "id": "Pablin untuk Windows",
+            "de": "Pablin für Windows",
+            "tr": "Windows için Pablin",
+            "ko": "Windows용 Pablin",
+            "ja": "Windows 版 Pablin"
+          },
+          "detail": {
+            "en": "The installer can migrate Coucou, and signed updates now come from Pablin's own repository.",
+            "zh-Hans": "安装程序可以从 Coucou 迁移，签名更新现由 Pablin 自己的仓库提供。",
+            "hi": "इंस्टॉलर Coucou से माइग्रेट कर सकता है और हस्ताक्षरित अपडेट अब Pablin की अपनी रिपॉज़िटरी से आते हैं।",
+            "es": "El instalador puede migrar Coucou y las actualizaciones firmadas llegan desde el propio repositorio de Pablin.",
+            "ar": "يمكن للمثبّت نقل تثبيت Coucou، وتأتي التحديثات الموقّعة الآن من مستودع Pablin الخاص.",
+            "fr": "L’installeur peut migrer Coucou. Les mises à jour signées viennent désormais du dépôt de Pablin.",
+            "bn": "ইনস্টলার Coucou থেকে স্থানান্তর করতে পারে। স্বাক্ষরিত আপডেট এখন Pablin-এর নিজস্ব রিপোজিটরি থেকে আসে।",
+            "pt-BR": "O instalador pode migrar o Coucou. As atualizações assinadas agora vêm do repositório do Pablin.",
+            "ru": "Установщик может выполнить переход с Coucou. Подписанные обновления теперь поступают из репозитория Pablin.",
+            "id": "Penginstal dapat memigrasikan Coucou. Pembaruan bertanda tangan kini berasal dari repositori Pablin.",
+            "de": "Das Installationsprogramm kann Coucou migrieren. Signierte Updates kommen jetzt aus Pablins eigenem Repository.",
+            "tr": "Kurucu Coucou’dan geçiş yapabilir. İmzalı güncellemeler artık Pablin’in kendi deposundan geliyor.",
+            "ko": "설치 프로그램에서 Coucou를 이전할 수 있으며, 서명된 업데이트는 이제 Pablin의 저장소에서 제공됩니다.",
+            "ja": "インストーラーで Coucou から移行でき、署名付きの更新は Pablin のリポジトリから配信されます。"
+          }
+        }
+      ]
+    },
+    {
       "version": "0.8.3",
       "items": [
         {

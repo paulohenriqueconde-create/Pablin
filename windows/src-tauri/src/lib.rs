@@ -1,5 +1,7 @@
 // Coucou for Windows — app wiring and the commands the island calls.
 
+#[cfg(windows)]
+mod agenda;
 mod agent_hooks;
 mod agents;
 mod agy_approvals;
@@ -19,6 +21,8 @@ mod pulso;
 mod opens;
 #[cfg(windows)]
 mod ponto;
+#[cfg(windows)]
+mod taiga;
 mod files;
 mod flow;
 mod github;
@@ -47,6 +51,7 @@ mod secrets;
 mod session_window;
 mod settings;
 mod shortcuts;
+mod skin_files;
 mod sounds;
 mod speech;
 mod spotify;
@@ -76,6 +81,9 @@ use hooks::{HookPreview, HookStatus};
 use island::{PollGate, ScreenInfo};
 use pipe::Pending;
 use settings::Settings;
+
+pub(crate) const WINDOWS_APP_NAME: &str = "Pablin";
+pub(crate) const APP_NAME: &str = if cfg!(windows) { WINDOWS_APP_NAME } else { "Coucou" };
 
 pub struct Shared {
     pub settings: Mutex<Settings>,
@@ -120,7 +128,8 @@ fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
     let (settings, position_changed, autostart_changed, shortcuts_changed) = {
         let mut current = shared.settings.lock().unwrap();
         let offset = island::clamp_vertical_offset(settings.island_vertical_offset);
-        let position_changed = current.screen != settings.screen || current.island_vertical_offset != offset;
+        let position_changed = current.screen != settings.screen || current.island_vertical_offset != offset
+            || current.island_edge != settings.island_edge;
         let autostart_changed = current.autostart != settings.autostart;
         let shortcuts_changed = current.shortcuts != settings.shortcuts;
         // Where Mochi sits on the desktop is desktop.rs's to say, not a webview's.
@@ -158,9 +167,7 @@ fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
         }
     }
     if position_changed {
-        let collapsed = shared.gate.collapsed.load(Ordering::Relaxed);
-        let size = *shared.gate.collapsed_size.lock().unwrap();
-        island::apply_geometry(&app, &settings.screen, settings.island_vertical_offset, collapsed.then_some(size));
+        island::apply_geometry(&app, &settings, &shared.gate);
         #[cfg(windows)]
         island::refresh_pill_region(&app, &shared.gate);
     }
@@ -193,31 +200,27 @@ fn set_system_languages(app: AppHandle, languages: Vec<String>) {
 fn language_changed(app: &AppHandle) {
     tray::retitle(app);
     if let Some(window) = app.get_webview_window(HUB_LABEL) {
-        let _ = window.set_title("Coucou");
+        let _ = window.set_title(APP_NAME);
     }
 }
 
 /// Hidden island → shrink the window to the invisible wake strip and park the
-/// cursor poll; anything else → full panel and 60 Hz polling.
+/// cursor poll. A visible left pill can supply its own bounds while keeping hover active.
 #[tauri::command]
-fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool, width: Option<f64>, height: Option<f64>) {
-    let (pref, offset) = {
-        let settings = shared.settings.lock().unwrap();
-        (settings.screen.clone(), settings.island_vertical_offset)
-    };
+fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool, width: Option<f64>, height: Option<f64>, taiga: Option<bool>) {
+    let settings = shared.settings.lock().unwrap().clone();
     if collapsed {
         shared.gate.set_activating(false);
     }
+    *shared.gate.collapsed_size.lock().unwrap() = width.zip(height).map(island::clamp_collapsed);
+    shared.gate.taiga_panel.store(taiga.unwrap_or(false), Ordering::Release);
     shared.gate.collapsed.store(collapsed, Ordering::Release);
-    // An older page sends no size: the wake strip, as before.
-    let size = island::clamp_collapsed((width.unwrap_or(island::STRIP_W), height.unwrap_or(island::STRIP_H)));
-    *shared.gate.collapsed_size.lock().unwrap() = size;
     // The poll stops first: a tick of it after this could make the closed
     // island click-through again (see spawn_cursor_poll).
     if collapsed {
         shared.gate.set_active(false);
     }
-    island::apply_geometry(&app, &pref, offset, collapsed.then_some(size));
+    island::apply_geometry(&app, &settings, &shared.gate);
     // A resize invalidates the hit-test; reinstall the new window shape.
     island::refresh_click_through(&app, &shared.gate);
     shared.gate.set_active(!collapsed);
@@ -226,8 +229,10 @@ fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool, width: 
 
 /// The front end pushes the island shape; Rust decides click-through from it.
 #[tauri::command]
-fn set_island_rect(app: AppHandle, shared: State<Shared>, x: f64, y: f64, width: f64, height: f64, pill_radius: Option<f64>) {
-    island::update_hit_rect(&app, &shared.gate, island::IslandRect { x, y, w: width, h: height, pill_radius });
+fn set_island_rect(app: AppHandle, shared: State<Shared>, x: f64, y: f64, width: f64, height: f64, pill_radius: Option<f64>, round_all: Option<bool>) {
+    island::update_hit_rect(&app, &shared.gate, island::IslandRect {
+        x, y, w: width, h: height, pill_radius, round_all: round_all.unwrap_or(false),
+    });
 }
 
 #[tauri::command]
@@ -253,13 +258,8 @@ fn grab_keyboard(app: AppHandle) {
 
 #[tauri::command]
 fn reposition(app: AppHandle, shared: State<Shared>) {
-    let (pref, offset) = {
-        let settings = shared.settings.lock().unwrap();
-        (settings.screen.clone(), settings.island_vertical_offset)
-    };
-    let collapsed = shared.gate.collapsed.load(Ordering::Relaxed);
-    let size = *shared.gate.collapsed_size.lock().unwrap();
-    island::apply_geometry(&app, &pref, offset, collapsed.then_some(size));
+    let settings = shared.settings.lock().unwrap().clone();
+    island::apply_geometry(&app, &settings, &shared.gate);
     #[cfg(windows)]
     island::refresh_pill_region(&app, &shared.gate);
 }
@@ -295,14 +295,18 @@ fn list_monitors(app: AppHandle) -> Vec<island::MonitorChoice> {
 /// Capped, so a stray folder of thousands of files costs nothing.
 #[tauri::command]
 fn user_skins() -> Vec<String> {
-    let dir = settings::config_dir().join("skins");
+    let dir = skin_files::directory();
     let _ = std::fs::create_dir_all(&dir);
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .filter(|p| {
+            p.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
         .collect();
     files.sort();
     files
@@ -316,7 +320,7 @@ fn user_skins() -> Vec<String> {
 /// Opens the user's skins folder in the file manager.
 #[tauri::command]
 fn open_skins_folder() {
-    let dir = settings::config_dir().join("skins");
+    let dir = skin_files::directory();
     let _ = std::fs::create_dir_all(&dir);
     platform::reveal_folder(&dir.to_string_lossy());
 }
@@ -973,7 +977,7 @@ fn create_settings_window(app: &AppHandle) {
     let url = settings_page_url(app);
     match WebviewWindowBuilder::new(app, HUB_LABEL, url)
         .additional_browser_args(BROWSER_ARGS)
-        .title("Coucou")
+        .title(APP_NAME)
         .inner_size(1100.0, 720.0)
         .min_inner_size(820.0, 560.0)
         .resizable(true)
@@ -1097,7 +1101,10 @@ pub fn run() {
     }
     #[cfg(windows)]
     {
-        builder = builder.manage(ponto::PontoState::default());
+        builder = builder
+            .manage(ponto::PontoState::default())
+            .manage(taiga::TaigaState::default())
+            .manage(agenda::AgendaState::default());
     }
 
     builder
@@ -1262,6 +1269,7 @@ pub fn run() {
             sounds::reload_sounds,
             spotify::spotify_refresh,
             spotify::compact_media,
+            spotify::compact_media_control,
             spotify::spotify_audio_volume,
             spotify::spotify_control,
             spotify::spotify_open,
@@ -1315,6 +1323,30 @@ pub fn run() {
             ponto::ponto_get_status,
             #[cfg(windows)]
             ponto::ponto_register,
+            #[cfg(windows)]
+            taiga::taiga_account,
+            #[cfg(windows)]
+            taiga::taiga_login,
+            #[cfg(windows)]
+            taiga::taiga_logout,
+            #[cfg(windows)]
+            taiga::taiga_list,
+            #[cfg(windows)]
+            taiga::taiga_detail,
+            #[cfg(windows)]
+            taiga::taiga_claim,
+            #[cfg(windows)]
+            taiga::taiga_reply,
+            #[cfg(windows)]
+            agenda::agenda_list,
+            #[cfg(windows)]
+            agenda::agenda_save,
+            #[cfg(windows)]
+            agenda::agenda_complete,
+            #[cfg(windows)]
+            agenda::agenda_snooze,
+            #[cfg(windows)]
+            agenda::agenda_delete,
             discord::discord_voice_action,
             discord::discord_voice_state,
             #[cfg(windows)]
@@ -1390,6 +1422,10 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(windows)]
+            if let Err(err) = skin_files::start(&handle) {
+                crate::log::line(format!("skins: cannot start folder watcher ({err})"));
+            }
             secrets::warm_up();
             app.manage(phone_link::PhoneLink::new(handle.clone()));
             tray::build(&handle)?;
@@ -1413,10 +1449,12 @@ pub fn run() {
                 webview_drop::install(&handle);
                 #[cfg(windows)]
                 webview_permissions::install(&handle);
-                island::apply_geometry(&handle, &loaded.screen, loaded.island_vertical_offset, None);
+                gate.collapsed.store(false, Ordering::Relaxed);
+                island::apply_geometry(&handle, &loaded, &gate);
                 let _ = win.show();
             }
-            gate.collapsed.store(false, Ordering::Relaxed);
+            #[cfg(windows)]
+            agenda::start(&handle);
             // Nothing drawn yet, so nothing takes the mouse until the page
             // reports the island's shape.
             if !platform::CURSOR_POLL {
@@ -1457,6 +1495,8 @@ pub fn run() {
         .run(|app, event| {
             // Withdraw the phone link's announcement on the local network before the process ends.
             if let tauri::RunEvent::Exit = event {
+                #[cfg(windows)]
+                skin_files::stop(app);
                 phone_link::stop_on_exit(app);
                 notes::shutdown(app);
                 // GOWA started by Coucou stops with it; the conversations were only in memory.

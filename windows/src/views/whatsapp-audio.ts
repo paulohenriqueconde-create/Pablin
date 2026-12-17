@@ -6,6 +6,7 @@ const speeds = [1, 1.5, 2] as const;
 const speedLabels = ["1×", "1,5×", "2×"];
 
 type Player = {
+  chat: string | null;
   id: string;
   el: HTMLElement;
   toggle: HTMLButtonElement;
@@ -52,13 +53,14 @@ export function buildWhatsAppAudio(available: () => boolean) {
       player.toggle.replaceChildren(pending ? h("span", { class: "wa-audio-loading" }) :
         svg(playing ? ICONS.pause : ICONS.play, 12, { fill: "currentColor" }));
     }
-    player.toggle.disabled = pending || !available();
+    player.toggle.disabled = pending || chat !== player.chat || !available();
     player.toggle.setAttribute("aria-busy", String(pending));
     player.speed.textContent = speedLabels[player.rate];
     player.speed.setAttribute("aria-label", `Velocidade ${speedLabels[player.rate]}`);
   }
 
   function stop() {
+    if (!active) return;
     revision++;
     const previous = active;
     active = null;
@@ -70,10 +72,8 @@ export function buildWhatsAppAudio(available: () => boolean) {
       URL.revokeObjectURL(url);
       url = null;
     }
-    if (previous) {
-      paintButton(previous);
-      paintTime(previous);
-    }
+    paintButton(previous);
+    paintTime(previous);
   }
 
   function fail(player: Player) {
@@ -82,7 +82,7 @@ export function buildWhatsAppAudio(available: () => boolean) {
   }
 
   async function toggle(player: Player) {
-    if (!chat || !ready || !available()) return;
+    if (!chat || chat !== player.chat || !ready || !available()) return;
     if (active === player && loading) return;
     if (active === player && url && !audio.paused && !audio.ended) {
       audio.pause();
@@ -96,7 +96,7 @@ export function buildWhatsAppAudio(available: () => boolean) {
       active = player;
     }
     const mine = ++revision;
-    const current = () => active === player && mine === revision && available();
+    const current = () => active === player && mine === revision;
     loading = true;
     paintButton(player);
     try {
@@ -126,9 +126,10 @@ export function buildWhatsAppAudio(available: () => boolean) {
 
   audio.addEventListener("timeupdate", () => { if (active) paintTime(active, audio.currentTime); });
   audio.addEventListener("loadedmetadata", () => { if (active) paintTime(active); });
-  for (const event of ["play", "pause", "ended"]) {
+  for (const event of ["play", "pause"]) {
     audio.addEventListener(event, () => { if (active) paintButton(active); });
   }
+  audio.addEventListener("ended", stop);
   audio.addEventListener("error", () => {
     if (active && url && audio.error) fail(active);
   });
@@ -140,27 +141,24 @@ export function buildWhatsAppAudio(available: () => boolean) {
       ready = opened;
     },
     reset() {
-      stop();
       chat = null;
       ready = null;
       players.clear();
     },
+    stop,
     syncAvailability() {
-      if (!available()) stop();
       for (const player of players.values()) paintButton(player);
     },
     keep(ids: Set<string>) {
-      for (const [id, player] of players) {
-        if (ids.has(id)) continue;
-        if (player === active) stop();
-        players.delete(id);
-      }
+      for (const id of players.keys()) if (!ids.has(id)) players.delete(id);
     },
     player(id: string, seconds: number | null): HTMLElement {
-      const existing = players.get(id);
+      const existing = players.get(id) ?? (active?.chat === chat && active?.id === id ? active : null);
       if (existing) {
+        players.set(id, existing);
         existing.seconds = seconds;
-        if (active !== existing) paintTime(existing);
+        paintButton(existing);
+        paintTime(existing, audio.currentTime);
         return existing.el;
       }
       const button = h("button", { type: "button", class: "wa-audio-toggle" });
@@ -169,7 +167,7 @@ export function buildWhatsAppAudio(available: () => boolean) {
       const speed = h("button", { type: "button", class: "wa-audio-speed" });
       const note = h("div", { class: "wa-audio-note", role: "status" });
       const el = h("div", { class: "wa-audio-player" }, button, progress, time, speed, note);
-      const player = { id, el, toggle: button, progress, time, speed, note, seconds, rate: 0 };
+      const player = { chat, id, el, toggle: button, progress, time, speed, note, seconds, rate: 0 };
       players.set(id, player);
       button.onclick = () => void toggle(player);
       progress.oninput = () => {

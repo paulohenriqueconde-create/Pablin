@@ -6,7 +6,7 @@
 
 import "./hub.css";
 import { h, clear } from "../views/dom";
-import { t, onLanguageChange } from "../i18n/i18n";
+import { APP_NAME, t, onLanguageChange } from "../i18n/i18n";
 import { onEvent } from "../core/bridge";
 import { FlowBridge, type FlowPrefs, type FlowStatus, type ModelsStatus, flowKeyId } from "../core/flow";
 import { hero, liveMochi, setVoiceLevel, setWindowShown } from "./hero";
@@ -17,6 +17,7 @@ export type PageId =
   | "dictation" | "notes" | "insights" | "dictionary" | "snippets" | "styles" | "flowsettings"
   | "room" | "general" | "wardrobe" | "pills" | "agents" | "chat" | "voice" | "integrations" | "ponto" | "phone" | "shortcuts"
   | "mailOverview" | "mailRules" | "mailBanned" | "mailVIP"
+  | "taiga" | "agenda"
   | "mochisTeam" | "mochisResults" | "mochisCloud"
   | "memorySearch" | "memoryGraph" | "memoryRecurrences" | "clips" | "memoryUsage" | "memorySettings"
   | "plans";
@@ -84,7 +85,10 @@ export const MAIL_PAGES: PageDef[] = [
   { id: "mailVIP", icon: "star", title: () => t("VIP") },
 ];
 
-const ALL = [...FLOW_PAGES, FLOW_SETTINGS, ...NOTCH_PAGES, ...MAIL_PAGES, ...MOCHI_PAGES, ...MEMORY_PAGES, MEMORY_SETTINGS, PLANS_PAGE];
+const TAIGA_PAGE: PageDef = { id: "taiga", icon: "chart", title: () => t("Taiga analysis") };
+const AGENDA_PAGE: PageDef = { id: "agenda", icon: "clock", title: () => t("Reminder agenda") };
+
+const ALL = [...FLOW_PAGES, FLOW_SETTINGS, ...NOTCH_PAGES, ...MAIL_PAGES, TAIGA_PAGE, AGENDA_PAGE, ...MOCHI_PAGES, ...MEMORY_PAGES, MEMORY_SETTINGS, PLANS_PAGE];
 
 const byId = (id: PageId) => ALL.find((p) => p.id === id)!;
 
@@ -97,7 +101,11 @@ interface Section {
 /** The sections of the sidebar, in order (HubSidebarSection.all). */
 function mainSections(windows: boolean): Section[] {
   const list: Section[] = [{ id: "flow", title: () => "Flow", pages: FLOW_PAGES }];
-  if (windows) list.push({ id: "mail", title: () => t("Mail"), pages: [byId("mailOverview")] });
+  if (windows) {
+    list.push({ id: "mail", title: () => t("Mail"), pages: [byId("mailOverview")] });
+    list.push({ id: "taiga", title: () => "Taiga", pages: [TAIGA_PAGE] });
+    list.push({ id: "agenda", title: () => t("Reminder agenda"), pages: [AGENDA_PAGE] });
+  }
   list.push({ id: "mochis", title: () => "Mochis", pages: MOCHI_PAGES });
   list.push({ id: "memory", title: () => t("Memory"), pages: MEMORY_PAGES });
   return list;
@@ -263,6 +271,7 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
   }
 
   async function show(page: PageId, targetAnchor?: string) {
+    if ((page === "taiga" || page === "agenda") && !windows) return;
     const def = ALL.find((p) => p.id === page) ?? FLOW_PAGES[0];
     if (mounted) leave(mounted);
     mounted = null;
@@ -326,7 +335,7 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
   const logo = h("canvas", {});
   const plansLabel = h("span", { text: PLANS_PAGE.title() });
   const plansButton = h("button", { class: "hub-plans", onclick: () => void show("plans") }, icon("sparkles"), plansLabel);
-  side.append(h("div", { class: "hub-brand" }, logo, h("span", { text: "Coucou" }), h("div", { class: "spacer" }), plansButton));
+  side.append(h("div", { class: "hub-brand" }, logo, h("span", { text: APP_NAME }), h("div", { class: "spacer" }), plansButton));
   liveMochi(logo as HTMLCanvasElement);
 
   // Settings search field
@@ -501,7 +510,7 @@ export async function startHub(root: HTMLElement, opts: HubOptions) {
 
   // The status line opens Flow's settings, as on the Mac.
   statusLine.addEventListener("click", () => void show("flowsettings"));
-  side.append(h("div", { class: "spacer" }), settingsButton, statusLine, h("div", { class: "hub-version", text: `Coucou ${opts.version}` }));
+  side.append(h("div", { class: "spacer" }), settingsButton, statusLine, h("div", { class: "hub-version", text: `${APP_NAME} ${opts.version}` }));
 
   clear(root);
   root.append(side, h("main", { class: "hub-panel" }, scroll));

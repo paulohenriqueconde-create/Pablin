@@ -12,7 +12,7 @@ import { installFakeDom } from "./fakedom.mjs";
 installFakeDom();
 
 const {
-  LANGUAGES, LANGUAGE_CODES, N_, dayMonth, isComplete, isRtl, labels, language, lookup, monthShort,
+  APP_NAME, LANGUAGES, LANGUAGE_CODES, N_, dayMonth, isComplete, isRtl, labels, language, lookup, monthShort,
   onLanguageChange, resolveLanguage, setLanguage, t, tl, tn, weekdayShort,
 } = await import("../src/i18n/i18n.ts");
 const { h, relabel, liveTextCount } = await import("../src/views/dom.ts");
@@ -35,6 +35,16 @@ function inLanguage(lang, fn) {
 }
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
+
+test("the Windows brand is shown without changing the voice command", () => {
+  assert.equal(APP_NAME, "Pablin");
+  assert.equal(t("Open Coucou"), "Open Pablin");
+  inLanguage("pt-BR", () => {
+    assert.match(t("Open Coucou"), /Pablin/);
+    assert.match(t("Listen for « OK Coucou »"), /OK Coucou/);
+  });
+  assert.equal(t("{name}", { name: "Coucou" }), "Coucou");
+});
 
 test("English is the key itself, other languages come from either table", () => {
   assert.equal(language(), "en");

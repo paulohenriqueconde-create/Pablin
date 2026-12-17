@@ -208,6 +208,11 @@ pub fn tf(key: &str, vars: &[(&str, &str)]) -> String {
         Some(Value::Object(forms)) => pick_plural(forms, "other").unwrap_or_else(|| key.to_string()),
         _ => key.to_string(),
     };
+    let text = if cfg!(windows) && key.contains("Coucou") && !key.contains("Coucou Brain") {
+        text.replace("Coucou", crate::APP_NAME)
+    } else {
+        text
+    };
     interpolate(&text, vars)
 }
 
@@ -254,7 +259,7 @@ mod tests {
         // From the Mac's catalog.
         assert_eq!(t("Allow"), "Autoriser");
         // From extra.json.
-        assert_eq!(t("Open Coucou"), "Ouvrir Coucou");
+        assert_eq!(t("Open Coucou"), format!("Ouvrir {}", crate::APP_NAME));
         assert_eq!(t("A string nobody translated"), "A string nobody translated");
         assert_eq!(tf("Open {name}", &[("name", "Vercel")]), "Ouvrir Vercel");
         set_for_test("en");

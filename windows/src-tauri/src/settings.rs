@@ -3,6 +3,15 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IslandEdge {
+    Left,
+    #[default]
+    #[serde(other)]
+    Top,
+}
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -41,6 +50,7 @@ pub struct Settings {
     pub screen: String,
     /// Windows: distance below the display's top inset, in logical pixels.
     pub island_vertical_offset: i32,
+    pub island_edge: IslandEdge,
     pub show_system_controls: bool,
     pub autostart: bool,
     pub hooks_installed: bool,
@@ -80,6 +90,8 @@ pub struct Settings {
     /// season), "none" or an outfit id — the Mac's raw values. The island reads
     /// anything it doesn't know as "auto", so the value is stored as it comes.
     pub mochi_outfit: String,
+    /// Explicit choices by pill/panel ID. Missing entries inherit mochi_outfit.
+    pub mochi_outfits: BTreeMap<String, String>,
     /// A colour of the user's own for a pill's Mochi, by pill ID ("#RRGGBB"),
     /// picked in Settings → Active pills. Empty means the catalog's colours.
     /// Kept as it comes, like `mochi_outfit`: src/core/pill-colors.ts reads
@@ -194,6 +206,7 @@ impl Default for Settings {
             main_pill: "integration_claude".into(),
             screen: "primary".into(),
             island_vertical_offset: 0,
+            island_edge: IslandEdge::Top,
             show_system_controls: cfg!(windows),
             autostart: false,
             hooks_installed: false,
@@ -210,6 +223,7 @@ impl Default for Settings {
             custom_url: String::new(),
             shortcuts: Default::default(),
             mochi_outfit: "auto".into(),
+            mochi_outfits: BTreeMap::new(),
             pill_colors: BTreeMap::new(),
             language: String::new(),
             desktop_mochi: DesktopMochiPref::default(),
@@ -518,6 +532,7 @@ mod tests {
   "customUrl": "https://llm.example.com",
   "shortcuts": { "openChat": { "keys": "Ctrl+Shift+K", "enabled": false } },
   "mochiOutfit": "witchHat",
+  "mochiOutfits": { "integration_spotify": "crown", "ponto": "none" },
   "pillColors": { "integration_claude": "#2DD4BF" },
   "language": "pt-BR",
   "desktopMochi": { "onDesktop": true, "spot": { "x": 1500.5, "y": -300.0, "space": "screen" } },
@@ -1055,6 +1070,7 @@ mod tests {
                 "customUrl",
                 "shortcuts",
                 "mochiOutfit",
+                "mochiOutfits",
                 "pillColors",
                 "language",
                 "desktopMochi",

@@ -13,6 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 use crate::platform::{self, cursor_physical, left_button_down};
+use crate::settings::{IslandEdge, Settings};
 
 /// Logical size of the full window — the largest island view, like the macOS panel.
 pub const PANEL_W: f64 = 720.0;
@@ -21,6 +22,8 @@ pub const PANEL_H: f64 = 320.0;
 /// and the closed island is set to show nothing.
 pub const STRIP_W: f64 = 240.0;
 pub const STRIP_H: f64 = 6.0;
+const TAIGA_W: f64 = 900.0;
+const TAIGA_H: f64 = 340.0;
 
 pub const WINDOW_LABEL: &str = "island";
 
@@ -72,6 +75,7 @@ pub struct IslandRect {
     pub w: f64,
     pub h: f64,
     pub pill_radius: Option<f64>,
+    pub round_all: bool,
 }
 
 /// Wakes / parks the cursor poll thread so a hidden island costs literally nothing.
@@ -87,9 +91,9 @@ pub struct PollGate {
     region_queued: AtomicBool,
     #[cfg(windows)]
     region: platform::PillRegionCache,
-    /// The window's logical size while collapsed: the closed island the page
-    /// draws, or the wake strip.
-    pub collapsed_size: Mutex<(f64, f64)>,
+    /// The size of the folded window or the visible left pill. `None` uses the default size for the stage.
+    pub collapsed_size: Mutex<Option<(f64, f64)>>,
+    pub taiga_panel: AtomicBool,
     pub rect: Mutex<IslandRect>,
     /// Mirrors the window flag so we only call into the OS when it changes.
     ignoring: AtomicBool,
@@ -109,7 +113,8 @@ impl PollGate {
             region_queued: AtomicBool::new(false),
             #[cfg(windows)]
             region: platform::PillRegionCache::default(),
-            collapsed_size: Mutex::new((STRIP_W, STRIP_H)),
+            collapsed_size: Mutex::new(None),
+            taiga_panel: AtomicBool::new(false),
             rect: Mutex::new(IslandRect::default()),
             ignoring: AtomicBool::new(false),
         }
@@ -503,26 +508,56 @@ fn top_inset_from(monitor_y: i32, work_y: i32) -> i32 {
     if (0..200).contains(&inset) { inset } else { 0 }
 }
 
-pub fn apply_geometry(app: &AppHandle, pref: &str, offset: i32, collapsed: Option<(f64, f64)>) {
+fn on_left(settings: &Settings) -> bool {
+    cfg!(windows) && settings.island_edge == IslandEdge::Left
+}
+
+fn wake_size(left: bool) -> (f64, f64) {
+    if left { (STRIP_H, STRIP_W) } else { (STRIP_W, STRIP_H) }
+}
+
+pub fn apply_geometry(app: &AppHandle, settings: &Settings, gate: &PollGate) {
     let Some(win) = window(app) else { return };
-    let Some(m) = target_monitor(app, pref) else { return };
+    let Some(m) = target_monitor(app, &settings.screen) else { return };
 
     let scale = m.scale_factor();
     let mp = *m.position();
     let ms = *m.size();
 
-    let (lw, lh) = collapsed.map(clamp_collapsed).unwrap_or((PANEL_W, PANEL_H));
-    let pw = (lw * scale).round().max(1.0) as u32;
-    let ph = (lh * scale).round().max(1.0) as u32;
-    let x = mp.x + (ms.width as i32 - pw as i32) / 2;
+    let work = m.work_area();
+    let left = on_left(settings);
+    let collapsed = gate.collapsed.load(Ordering::Acquire);
+    let taiga = cfg!(windows) && !collapsed && gate.taiga_panel.load(Ordering::Acquire);
+    let compact_size = *gate.collapsed_size.lock().unwrap();
+    let (lw, lh) = if collapsed {
+        compact_size.unwrap_or_else(|| wake_size(left))
+    } else if taiga {
+        (TAIGA_W, TAIGA_H)
+    } else if left {
+        compact_size.unwrap_or((PANEL_W, PANEL_H))
+    } else {
+        (PANEL_W, PANEL_H)
+    };
     // The invisible wake strip stays at the screen edge. The visible island
     // keeps its anchor as it opens so the pointer is still over it.
-    let offset = if cfg!(windows) && collapsed.is_none_or(|(_, height)| height > STRIP_H) {
-        (f64::from(clamp_vertical_offset(offset)) * scale).round() as i32
+    let offset = if cfg!(windows) && !left && (!collapsed || compact_size.is_some()) {
+        (f64::from(clamp_vertical_offset(settings.island_vertical_offset)) * scale).round() as i32
     } else {
         0
     };
-    let y = mp.y + top_inset(&m) + offset;
+    let mut pw = (lw * scale).round().max(1.0) as u32;
+    let mut ph = (lh * scale).round().max(1.0) as u32;
+    let (x, y) = if left || taiga {
+        pw = pw.min(work.size.width.max(1));
+        ph = ph.min(work.size.height.saturating_sub(offset as u32).max(1));
+        if left {
+            (work.position.x, work.position.y + (work.size.height as i32 - ph as i32) / 2)
+        } else {
+            (work.position.x + (work.size.width as i32 - pw as i32) / 2, work.position.y + offset)
+        }
+    } else {
+        (mp.x + (ms.width as i32 - pw as i32) / 2, mp.y + top_inset(&m) + offset)
+    };
 
     // GTK never sizes a non-resizable window below its natural size (200 px
     // here), so on Linux the 6 px wake strip would stay a 200 px block. tao
@@ -562,7 +597,9 @@ pub fn clamp_collapsed((w, h): (f64, f64)) -> (f64, f64) {
 
 /// Position, size and scale of the monitor the island lives on. Any change here
 /// means the island has to be placed again.
-fn current_screen_key(app: &AppHandle) -> Option<(i32, i32, u32, u32, u64)> {
+type ScreenKey = (i32, i32, u32, u32, i32, i32, u32, u32, u64);
+
+fn current_screen_key(app: &AppHandle) -> Option<ScreenKey> {
     let pref = app
         .try_state::<crate::Shared>()
         .map(|s| s.settings.lock().unwrap().screen.clone())
@@ -570,7 +607,9 @@ fn current_screen_key(app: &AppHandle) -> Option<(i32, i32, u32, u32, u64)> {
     let m = target_monitor(app, &pref)?;
     let p = m.position();
     let size = m.size();
-    Some((p.x, p.y + top_inset(&m), size.width, size.height, m.scale_factor().to_bits()))
+    let work = m.work_area();
+    Some((p.x, p.y, size.width, size.height, work.position.x, work.position.y,
+        work.size.width, work.size.height, m.scale_factor().to_bits()))
 }
 
 /// Emits `cursor` (window-logical coordinates) at ~60 Hz while the island is
@@ -580,7 +619,7 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
     std::thread::spawn(move || {
         // Remembered across wakes so a display change while hidden is noticed the
         // moment the island comes back.
-        let mut last_screen: Option<(i32, i32, u32, u32, u64)> = None;
+        let mut last_screen: Option<ScreenKey> = None;
         // Without a cursor to read (Linux) the loop only watches the display
         // layout, and twice a second is plenty for that: waking at 60 Hz just to
         // find no cursor costs CPU for nothing.
@@ -738,17 +777,20 @@ fn folded_window_under_pointer(app: &AppHandle, gate: &PollGate) -> bool {
     }
     let Some(win) = window(app) else { return false };
     let Some((cx, cy)) = cursor_physical() else { return false };
-    let (w, h) = *gate.collapsed_size.lock().unwrap();
-    if h > STRIP_H {
+    if gate.collapsed_size.lock().unwrap().is_some() {
         platform::island_under_pointer(&win, cx, cy)
     } else {
         // The invisible strip still wakes on hover, while its empty region
         // lets a click go through to the application underneath.
         let (Ok(origin), Ok(size)) = (win.outer_position(), win.inner_size()) else { return false };
         let scale = win.scale_factor().unwrap_or(1.0);
-        let x = cx - f64::from(origin.x) - (f64::from(size.width) - w * scale) / 2.0;
-        let y = cy - f64::from(origin.y);
-        x >= 0.0 && x < w * scale && y >= 0.0 && y < h * scale
+        let left = on_left(&app.state::<crate::Shared>().settings.lock().unwrap());
+        let (w, h) = wake_size(left);
+        let w = (w * scale).round().min(f64::from(size.width));
+        let h = (h * scale).round().min(f64::from(size.height));
+        let x = cx - f64::from(origin.x) - if left { 0.0 } else { (f64::from(size.width) - w) / 2.0 };
+        let y = cy - f64::from(origin.y) - if left { (f64::from(size.height) - h) / 2.0 } else { 0.0 };
+        x >= 0.0 && x < w && y >= 0.0 && y < h
     }
 }
 
@@ -790,20 +832,17 @@ pub fn refresh_pill_region(app: &AppHandle, gate: &PollGate) {
 #[cfg(windows)]
 fn apply_pill_region(app: &AppHandle, gate: &PollGate) {
     let Some(win) = window(app) else { return };
-    let pill = if gate.collapsed.load(Ordering::Relaxed) {
-        let (w, h) = *gate.collapsed_size.lock().unwrap();
-        Some(if h <= STRIP_H {
-            (0.0, 0.0, 0.0)
-        } else {
-            // A folded window already has the final size, even if the webview
-            // has yet to paint the clock after the previous stage.
-            (w, h, CLOSED_RADIUS)
-        })
+    let (pill, round_all) = if gate.collapsed.load(Ordering::Relaxed) {
+        // A folded window already has the final size, even if the webview
+        // has yet to paint the clock after the previous stage.
+        let closed = *gate.collapsed_size.lock().unwrap();
+        (Some(closed.map_or((0.0, 0.0, 0.0), |(w, h)| (w, h, CLOSED_RADIUS))), false)
     } else {
         let r = *gate.rect.lock().unwrap();
-        r.pill_radius.map(|radius| (r.w, r.h, radius))
+        (r.pill_radius.map(|radius| (r.w, r.h, radius)), r.round_all)
     };
-    platform::set_island_pill_region(&win, pill, &gate.region);
+    let left = on_left(&app.state::<crate::Shared>().settings.lock().unwrap());
+    platform::set_island_pill_region(&win, pill, left, round_all, &gate.region);
 }
 
 /// Re-applies click-through after the window or the island changed shape.
@@ -824,7 +863,7 @@ pub fn refresh_click_through(app: &AppHandle, gate: &PollGate) {
         // The closed island (or the wake strip) itself, never "the whole
         // window": if the window ever fails to shrink, the rest of it must not
         // swallow clicks meant for whatever sits under the top of the screen.
-        let (w, h) = clamp_collapsed(*gate.collapsed_size.lock().unwrap());
+        let (w, h) = gate.collapsed_size.lock().unwrap().unwrap_or_else(|| wake_size(false));
         Some((0.0, 0.0, w, h))
     } else {
         let r = *gate.rect.lock().unwrap();

@@ -482,14 +482,17 @@ fn island_input(win: &WebviewWindow) -> Option<(bool, bool)> {
 /// The expanded Windows panel uses the cursor poll instead of GTK's input shape.
 pub fn set_input_region(_win: &WebviewWindow, _rect: Option<(f64, f64, f64, f64)>) {}
 
-/// Clip the native window to the centered pill so hit-testing also works across
+/// Clip the native window to the pill so hit-testing also works across
 /// processes, even if the physical window is larger than the pill on this display.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RegionShape {
     left: i32,
+    top: i32,
     width: i32,
     height: i32,
     radius: i32,
+    side: bool,
+    round_all: bool,
 }
 
 #[derive(Default)]
@@ -498,20 +501,24 @@ pub struct PillRegionCache(std::sync::Mutex<Option<(usize, Option<RegionShape>)>
 pub fn set_island_pill_region(
     win: &WebviewWindow,
     pill: Option<(f64, f64, f64)>,
+    side: bool,
+    round_all: bool,
     cache: &PillRegionCache,
 ) {
     let Some(hwnd) = hwnd_of(win) else { return };
     let shape = if let Some((w, h, radius)) = pill {
         let Ok(size) = win.inner_size() else { return };
         let scale = win.scale_factor().unwrap_or(1.0);
-        let width = (w.clamp(0.0, crate::island::PANEL_W) * scale).round() as i32;
-        let height = (h.clamp(0.0, crate::island::PANEL_H) * scale).round() as i32;
-        let radius = ((radius * scale).round() as i32).clamp(0, height.min(width / 2));
-        let left = (size.width as i32 - width) / 2;
+        let width = (w.max(0.0) * scale).round() as i32;
+        let height = (h.max(0.0) * scale).round() as i32;
+        let max_radius = if round_all { width.min(height) / 2 } else if side { width.min(height / 2) } else { height.min(width / 2) };
+        let radius = ((radius * scale).round() as i32).clamp(0, max_radius);
+        let left = if side { 0 } else { (size.width as i32 - width) / 2 };
+        let top = if side { (size.height as i32 - height) / 2 } else { 0 };
         Some(if width == 0 || height == 0 {
-            RegionShape { left: 0, width: 0, height: 0, radius: 0 }
+            RegionShape { left: 0, top: 0, width: 0, height: 0, radius: 0, side, round_all }
         } else {
-            RegionShape { left, width, height, radius }
+            RegionShape { left, top, width, height, radius, side, round_all }
         })
     } else {
         None
@@ -521,12 +528,15 @@ pub fn set_island_pill_region(
         return;
     }
     let region = match shape {
-        Some(RegionShape { left, width, height, radius: 0 }) => unsafe {
-            CreateRectRgn(left, 0, left + width, height)
+        Some(RegionShape { left, top, width, height, radius: 0, .. }) => unsafe {
+            CreateRectRgn(left, top, left + width, top + height)
         },
-        Some(RegionShape { left, width, height, radius }) => unsafe {
-            // Extend the rounded top above the window, leaving the bottom corners rounded.
-            CreateRoundRectRgn(left, -radius, left + width, height, 2 * radius, 2 * radius)
+        Some(RegionShape { left, top, width, height, radius, side, round_all }) => unsafe {
+            // Extend the shape beyond its attached edge to square those corners.
+            let x = if side && !round_all { left - radius } else { left };
+            let y = if !side && !round_all { top - radius } else { top };
+            // Leave one physical pixel for the webview's antialiased contour.
+            CreateRoundRectRgn(x - 1, y - 1, left + width + 1, top + height + 1, 2 * radius + 2, 2 * radius + 2)
         },
         None => HRGN::default(),
     };

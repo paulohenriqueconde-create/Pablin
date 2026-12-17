@@ -15,6 +15,8 @@ import {
 
 const FILE = JSON.parse(readFileSync(new URL("../src/whats-new/whats-new.json", import.meta.url), "utf8"));
 const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const CFG = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+const RELEASES_PAGE = CFG.plugins.updater.endpoints[0].replace(/\/latest\/download\/latest\.json$/, "");
 
 test("versions compare as numbers", () => {
   assert.equal(compareVersions("0.10.0", "0.9.3"), 1);
@@ -114,7 +116,7 @@ const out = (version = "0.6.0") => ({
   ...NO_UPDATE,
   consent: true,
   current: "0.5.2",
-  latest: { version, headline: null, pageUrl: "https://github.com/Louis-CFM/coucou/releases/tag/windows-v0.6.0" },
+  latest: { version, headline: null, pageUrl: "https://github.com/test-owner/pablin/releases/tag/windows-v0.6.0" },
 });
 
 test("Mochi is blue while a version waits", () => {
@@ -154,8 +156,8 @@ test("the blue only when Mochi has nothing else to say", () => {
 });
 
 test("All changes and the coffee", () => {
-  assert.equal(releasePage("windows", "0.5.2"), "https://github.com/Louis-CFM/coucou/releases/tag/windows-v0.5.2");
-  assert.equal(releasePage("linux", "0.5.2"), "https://github.com/Louis-CFM/coucou/releases/tag/linux-v0.5.2");
+  assert.equal(releasePage("windows", "0.5.2"), `${RELEASES_PAGE}/tag/windows-v0.5.2`);
+  assert.equal(releasePage("linux", "0.5.2"), `${RELEASES_PAGE}/tag/linux-v0.5.2`);
   const site = readFileSync(new URL("../../docs/index.html", import.meta.url), "utf8");
   assert.ok(site.includes(COFFEE_URL), "the same link as the Coucou page");
 });

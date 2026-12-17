@@ -197,6 +197,8 @@ export function danceTransform(seconds: number, level: number, R: number) {
 
 // ── Engine ────────────────────────────────────────────────────────────────────
 
+export const BODY_CURVE = 0.73;
+
 export class BotEngine {
   isMini = false;
   autonomousLook = false;
@@ -542,7 +544,7 @@ export class BotEngine {
    * in (350 ms) and Mochi does a little squash — BotEngine.setOutfit on macOS.
    */
   setOutfit(next: Outfit, animated = true) {
-    if (next === this.outfitTarget) return;
+    if (next === this.outfitTarget && (animated || (next === this.outfit && !this.tweens.has("outfitPresence")))) return;
     this.outfitTarget = next;
     this.tweens.delete("outfitPresence");
     this.locks.delete("outfitPresence");
@@ -572,14 +574,17 @@ export class BotEngine {
   get foregroundEffect(): boolean {
     return this.particles.length > 0 || this.eyeOverride !== null || this.morph > 0.01 ||
       this.tweens.has("morph") || this.tweens.has("roll") || this.tweens.has("ox") ||
-      this.tweens.has("oy") || this.tweens.has("sx") || this.tweens.has("sy");
+      this.tweens.has("oy") || this.tweens.has("sx") || this.tweens.has("sy") || this.tweens.has("outfitPresence");
+  }
+
+  get activeEffects(): boolean {
+    return this.tweens.size > 0 || this.particles.length > 0;
   }
 
   /** True while anything is still moving — lets the island stop its RAF loop. */
   get busy(): boolean {
     return (
-      this.tweens.size > 0 ||
-      this.particles.length > 0 ||
+      this.activeEffects ||
       this.cfg.bounces || this.cfg.scans || this.cfg.breathes || this.cfg.zz || this.cfg.sweat ||
       this.isMini ||
       this.isDancing || this.dancingLevel > 0.001 ||
@@ -874,19 +879,26 @@ export class BotEngine {
     const tr = R * 0.42;
     const p = new Path2D();
     const m = this.morph;
+    if (m < 0.005) {
+      const x = rx * BODY_CURVE;
+      const y = ry * BODY_CURVE;
+      p.moveTo(rx, 0);
+      p.bezierCurveTo(rx, y, x, ry, 0, ry);
+      p.bezierCurveTo(-x, ry, -rx, y, -rx, 0);
+      p.bezierCurveTo(-rx, -y, -x, -ry, 0, -ry);
+      p.bezierCurveTo(x, -ry, rx, -y, rx, 0);
+      p.closePath();
+      return p;
+    }
     for (let i = 0; i <= n; i++) {
       const a = (i / n) * Math.PI * 2;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
       const px0 = rx * (ca >= 0 ? Math.pow(ca, expN) : -Math.pow(-ca, expN));
       const py0 = ry * (sa >= 0 ? Math.pow(sa, expN) : -Math.pow(-sa, expN));
-      let px = px0;
-      let py = py0;
-      if (m >= 0.005) {
-        const rr = rrPoint(ca, sa, tw, th, tr);
-        px = lerp(px0, rr.x, m);
-        py = lerp(py0, rr.y, m);
-      }
+      const rr = rrPoint(ca, sa, tw, th, tr);
+      const px = lerp(px0, rr.x, m);
+      const py = lerp(py0, rr.y, m);
       if (i === 0) p.moveTo(px, py);
       else p.lineTo(px, py);
     }
@@ -896,7 +908,7 @@ export class BotEngine {
 
   /** How much of the outfit's body colour shows (the pumpkin's orange, a fruit skin's…); it comes and goes with the outfit. */
   private get pumpkinAlpha(): number {
-    if (this.isMini || !outfitBodyColors(this.outfit)) return 0;
+    if (this.isMini || this.bodyColor || !outfitBodyColors(this.outfit)) return 0;
     return Math.min(1, this.outfitPresence * 2.5) * (1 - this.morph);
   }
 

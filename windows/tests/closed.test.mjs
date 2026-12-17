@@ -6,6 +6,46 @@ import assert from "node:assert/strict";
 import {
   CLOSED_ISLANDS, CLOSED_MAX_W, CLOSED_MIN_W, CLOSED_PAD, closedContent, closedIsland, closedWidth,
 } from "../src/core/closed.ts";
+import { islandContainsPoint, islandOrigin, islandSize } from "../src/core/layout.ts";
+import { Tracked } from "../src/core/anim.ts";
+
+test("a left island keeps its center as it unfolds toward the right", () => {
+  const compact = islandSize("compact", "overview", 0, "left");
+  assert.deepEqual(compact, { w: 50, h: 50 });
+  assert.deepEqual(islandSize("hidden", "overview", 0, "left"), { w: 0, h: 50 });
+  const compactOrigin = islandOrigin("left", compact, { w: 720, h: 320 });
+  assert.equal(compactOrigin.x, 0);
+  assert.equal(compactOrigin.y + compact.h / 2, 160);
+  assert.deepEqual(islandOrigin("left", { w: 640, h: 220 }, { w: 720, h: 320 }), { x: 0, y: 50 });
+  assert.deepEqual(islandOrigin("top", { w: 640, h: 220 }, { w: 720, h: 320 }), { x: 40, y: 0 });
+});
+
+test("Taiga alone grows within the available viewport", () => {
+  const viewport = { w: 790, h: 300 };
+  assert.deepEqual(islandSize("expanded", "overview", 0, "top", true, viewport), { w: 790, h: 300 });
+  assert.deepEqual(islandSize("expanded", "overview", 0, "top", false, viewport), { w: 640, h: 220 });
+  assert.deepEqual(islandSize("expanded", "note", 0, "left", true, viewport), { w: 640, h: 160 });
+});
+
+test("hover uses both edges of the side panel and the visible corners of the bubble", () => {
+  const panel = { x: 0, y: 50, w: 640, h: 220 };
+  assert.equal(islandContainsPoint(panel, 20, 20, 14), false);
+  assert.equal(islandContainsPoint(panel, 20, 50, 14), true);
+  const bubble = { x: 0, y: 135, w: 50, h: 50 };
+  assert.equal(islandContainsPoint(bubble, 2, 137, 0, 25, "round"), false);
+  assert.equal(islandContainsPoint(bubble, 25, 160, 0, 25, "round"), true);
+  assert.equal(islandContainsPoint(bubble, 2, 137, 0, 14, "left"), true);
+});
+
+test("a repeated geometry update does not restart a fold already targeting that size", () => {
+  const width = new Tracked(640);
+  width.curveTowards(50, 340, 0);
+  width.step(0.05, 220);
+  width.curveTowards(50, 340, 220);
+  width.step(0.05, 340);
+  assert.equal(width.value, 50);
+  assert.equal(width.animating, false);
+});
 
 const NOW = new Date(2026, 10, 2, 20, 28);
 const input = (over = {}) => ({ now: NOW, locale: "en-GB", planUsage: null, music: null, ...over });

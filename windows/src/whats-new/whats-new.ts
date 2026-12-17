@@ -6,6 +6,7 @@
 // the 14 languages (scripts/test-whats-new.py refuses a release without its
 // entry). Nothing here goes out: the numbers are the ones this computer kept.
 
+import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { isBusy, type UpdateStatus } from "../core/update";
 import type { BotStateName } from "../core/layout";
 import { mergedSeconds, type RecapHistory } from "../recap/summary";
@@ -186,7 +187,8 @@ export function showsUpdateHint(waiting: boolean, state: BotStateName, pending: 
 
 /** The release page of this version, for "All changes". */
 export function releasePage(platform: "windows" | "linux", version: string): string {
-  return `https://github.com/Louis-CFM/coucou/releases/tag/${platform}-v${encodeURIComponent(version)}`;
+  const releases = tauriConfig.plugins.updater.endpoints[0].replace(/\/latest\/download\/latest\.json$/, "");
+  return `${releases}/tag/${platform}-v${encodeURIComponent(version)}`;
 }
 
 /** Buy Mochi a coffee: the same Stripe link as the Coucou page (docs/index.html). */

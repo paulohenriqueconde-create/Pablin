@@ -2,7 +2,7 @@
 
 <img src="src-tauri/icons/128x128.png" width="96" alt="Coucou icon">
 
-# Coucou for Windows
+# Pablin para Windows
 
 **Mochi doesn't get a notch on a PC — so it lives at the top of your screen instead.**
 
@@ -21,9 +21,10 @@ Approve Claude Code permissions, watch your session work, drop a file, chat with
 
 ## Install
 
-Download **[Coucou-Windows.msi](https://github.com/Louis-CFM/coucou/releases/download/windows-latest/Coucou-Windows.msi)**
-(Windows Installer) or **[Coucou-Windows-setup.exe](https://github.com/Louis-CFM/coucou/releases/download/windows-latest/Coucou-Windows-setup.exe)**,
-always the newest version, and run it. The .exe installs for the current user only, with no admin prompt; the .msi may ask for admin rights.
+Open the [latest Pablin release](https://github.com/paulohenriqueconde-create/Pablin/releases/latest) and download the versioned `.msi` or `-setup.exe`.
+The `.exe` installs for the current user. The `.msi` may ask for admin rights.
+
+**Migrando do Coucou:** use o mesmo tipo de instalador da versão anterior. O `setup.exe` do Pablin encontra a instalação NSIS do Coucou na conta atual, executa o desinstalador e continua a instalação automaticamente. As preferências e credenciais continuam nos mesmos locais. O MSI preserva o código de atualização da instalação anterior.
 
 **Windows will show a warning the first time — that's expected.** The installer isn't code-signed yet, so SmartScreen doesn't know the publisher:
 
@@ -442,11 +443,9 @@ at most if you leave the card unanswered, never over a permission or a question)
 **Settings → General → Updates** has the same switch, and **Check now**, which
 looks once even with the switch off.
 
-Once allowed, Coucou asks GitHub at launch and every 6 hours:
-`GET https://api.github.com/repos/Louis-CFM/coucou/releases?per_page=30`,
-unauthenticated, no cookies, nothing about you. It keeps the published
-`windows-vX.Y.Z` releases (`linux-vX.Y.Z` on Linux — never the rolling
-`windows-latest` / `linux-latest`, drafts or prereleases) and takes the highest.
+Once allowed, Coucou asks GitHub at launch and every 6 hours without cookies or credentials.
+Pablin on Windows reads `https://github.com/paulohenriqueconde-create/Pablin/releases/latest/download/latest.json`.
+Linux reads the same repository's GitHub release list and selects the highest published `linux-vX.Y.Z`.
 When it is newer than yours, the island opens on it once a day at most, with
 Mochi surprised: **Coucou X is out**, the first line of its *What's new*, and the
 version you have; **Update now · What's new · Later**. The tray menu offers
@@ -454,26 +453,29 @@ version you have; **Update now · What's new · Later**. The tray menu offers
 
 **Update now** (Windows) uses the installer this copy came from:
 
-- the per-user `setup.exe` (Coucou in `%LOCALAPPDATA%\Coucou`, with its
-  `uninstall.exe`): `Coucou-Windows-X.Y.Z-setup.exe /P /UPDATE /R` — passive,
+- the per-user `setup.exe` (Pablin in `%LOCALAPPDATA%\Pablin`, with its
+  `uninstall.exe`): `Pablin-Windows-X.Y.Z-setup.exe /P /UPDATE /R` — passive,
   no "reinstall or uninstall?" step, the old uninstaller never runs, your
   shortcuts and settings stay, and the installer starts Coucou again;
-- the per-machine `.msi` (Coucou in `Program Files\Coucou`):
-  `msiexec /i Coucou-Windows-X.Y.Z.msi /passive AUTOLAUNCHAPP=True`, which asks
+- the per-machine `.msi` (Pablin in `Program Files\Pablin`):
+  `msiexec /i Pablin-Windows-X.Y.Z.msi /passive AUTOLAUNCHAPP=True`, which asks
   for admin rights as installing it by hand does, then starts Coucou again;
 - anything else — the portable exe, a build — gets **Get it on GitHub**, the
   release page, instead.
 
-The installer is downloaded into a temporary folder, following redirects only to
-`github.com`, `api.github.com` and `*.githubusercontent.com`, and checked
-against the SHA-256 GitHub publishes for that file (the asset's `digest`). No
-checksum, or one that doesn't match, and nothing is installed. Then it runs and
-Coucou quits. The checksum proves the file is exactly the one on the release
-page; like a download by hand, it doesn't prove who uploaded it (the installer
-isn't code-signed yet).
+The installer is downloaded into a temporary folder, following HTTPS redirects only to GitHub.
+Pablin verifies the installer against the public key in `src-tauri/tauri.conf.json` and confirms that its signed version matches the manifest before running it.
+Windows SmartScreen uses a separate Authenticode signature.
 
 On Linux the card and the tray item point to the release page: AppImage, .deb,
 .rpm and the Arch package are updated the way you installed them.
+
+### Publicar uma versão do Pablin
+
+1. Em `src-tauri/tauri.conf.json`, confira o endereço do repositório Pablin e cole o conteúdo de `pablin.key.pub` em `plugins.updater.pubkey`.
+2. Se ainda precisar gerar o par de chaves, execute `npm.cmd run tauri signer generate -- -w "$env:USERPROFILE\pablin.key"` no PowerShell, dentro de `windows/`.
+3. Em **Settings → Secrets and variables → Actions** do GitHub, salve o conteúdo de `pablin.key` no secret `TAURI_SIGNING_PRIVATE_KEY` e a senha no `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, se a chave tiver senha.
+4. Use a mesma versão em `src-tauri/tauri.conf.json`, `package.json`, `package-lock.json`, `Cargo.toml` e `Cargo.lock`. Envie a tag `windows-vX.Y.Z` ao repositório `pablin`. O workflow marca a release do Windows como a mais recente para servir `latest.json`.
 
 ## Build it yourself
 
@@ -500,8 +502,8 @@ the weekly recap card and its shared image on a sample week, and
 workflow publishes:
 
 ```
-Coucou-Windows-X.Y.Z-setup.exe    the versioned installer
-Coucou-Windows-setup.exe          the same file under the rolling name
+Pablin-Windows-X.Y.Z-setup.exe    the versioned installer
+Pablin-Windows-setup.exe          the same file under the rolling name
 ```
 
 Installing is optional — `target/release/coucou.exe` runs on its own. There is no
@@ -690,10 +692,8 @@ on; other agents and Claude Desktop ask in their own window.
   a window to attach it as context. On the Mac, email goes through Resend or
   Apple Mail's scripting; neither has a safe equivalent that attaches a file
   here, and the drop card would need a third button it doesn't have.
-- New versions: the Mac checks the downloaded app's Developer ID signature and
-  notarization; the Windows installer isn't code-signed yet, so it is checked
-  against the SHA-256 GitHub publishes for it, and the installer (not Coucou)
-  replaces the app and starts it again.
+- New versions for Windows are verified with the updater's public key. The
+  installer replaces the app and starts it again.
 - Cal.com shows the next bookings as a list rather than the Mac's calendar.
 - The Cursor pill carries both Cursor Agent's own hooks and Claude Code running
   in Cursor's terminal.
@@ -802,8 +802,8 @@ npm run pack           # AppImage, .deb and .rpm in windows/release/
 On Arch Linux, build and install the package from `linux/arch/`:
 
 ```bash
-git clone https://github.com/Louis-CFM/coucou.git
-cd coucou/linux/arch
+git clone https://github.com/paulohenriqueconde-create/Pablin.git
+cd Pablin/linux/arch
 makepkg -si
 ```
 

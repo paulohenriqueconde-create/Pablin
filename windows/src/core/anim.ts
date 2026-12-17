@@ -76,6 +76,10 @@ export class Spring {
   }
 
   step(dt: number) {
+    if (this.settled) {
+      this.set(this.target);
+      return;
+    }
     const steps = Math.max(1, Math.ceil(dt / (1 / 240)));
     const h = dt / steps;
     for (let i = 0; i < steps; i++) {
@@ -119,6 +123,7 @@ export class Tracked {
 
   /** Spring to `v` (open / grow). */
   springTo(v: number, response = 0.5, damping = 0.72) {
+    if (v === this.spring.target && (this.mode === "spring" || this.mode === "idle")) return;
     this.spring.configure(response, damping);
     this.spring.target = v;
     this.mode = "spring";
@@ -126,6 +131,7 @@ export class Tracked {
 
   /** Timed curve to `v` (close / shrink), no overshoot. */
   curveTowards(v: number, durationMs = 340, now = performance.now()) {
+    if (v === this.spring.target && (this.mode === "curve" || this.mode === "idle")) return;
     this.curveFrom = this.spring.value;
     this.curveTo = v;
     this.curveStart = now;
@@ -145,10 +151,10 @@ export class Tracked {
       }
     } else if (this.mode === "curve") {
       const p = clamp((now - this.curveStart) / this.curveDur, 0, 1);
-      this.spring.value = lerp(this.curveFrom, this.curveTo, closeCurve(p));
       if (p >= 1) {
-        this.spring.velocity = 0;
-        this.mode = "idle";
+        this.jump(this.curveTo);
+      } else {
+        this.spring.value = lerp(this.curveFrom, this.curveTo, closeCurve(p));
       }
     }
   }

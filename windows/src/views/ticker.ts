@@ -118,8 +118,7 @@ function place(row: Row, y: number, phase: number, opacity: number, still: boole
     row.dim.style.opacity = String(clamp(phase * 2 - 0.4, 0, 1));
     row.dim.style.color = DIM;
   }
-  // An invisible shimmer must not keep the webview repainting.
-  row.shimmer.style.animationPlayState = still ? "paused" : "";
+  row.shimmer.style.animationPlayState = still || opacity <= 0 || phase >= 0.625 ? "paused" : "";
 }
 
 export class Ticker {

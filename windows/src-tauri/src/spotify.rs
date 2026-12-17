@@ -424,6 +424,8 @@ fn emit_state(app: &AppHandle, state: &PlayerState) {
 pub struct CompactMedia {
     title: String,
     artist: String,
+    source: String,
+    playing: bool,
 }
 
 /// The cached Windows system media item for the island's compact view.
@@ -436,6 +438,21 @@ pub fn compact_media(window: WebviewWindow) -> Option<CompactMedia> {
     return win::compact_media();
     #[cfg(not(windows))]
     None
+}
+
+#[tauri::command]
+pub async fn compact_media_control(window: WebviewWindow, source: String, action: String) -> bool {
+    if window.label() != crate::island::WINDOW_LABEL {
+        return false;
+    }
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(move || win::control_compact_media(&source, &action))
+        .await.unwrap_or(false);
+    #[cfg(not(windows))]
+    {
+        let _ = (source, action);
+        false
+    }
 }
 
 /// The player as it is now, read again from Spotify (the card coming on
@@ -1578,8 +1595,7 @@ mod win {
         s.active && s.generation == generation
     }
 
-    // Compact media uses the Windows current session. It publishes only the
-    // player metadata and has no access to Spotify state, artwork or controls.
+    // The Windows current session can belong to any media app.
     static COMPACT_STARTED: AtomicBool = AtomicBool::new(false);
     static COMPACT_MEDIA: Mutex<Option<CompactMedia>> = Mutex::new(None);
 
@@ -1681,16 +1697,32 @@ mod win {
     }
 
     fn compact_snapshot(session: &Session) -> Option<CompactMedia> {
-        if session.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? != Status::Playing {
-            return None;
-        }
+        let playing = session.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? == Status::Playing;
+        let source = session.SourceAppUserModelId().ok()?.to_string_lossy();
         let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
         let title = props.Title().ok()?.to_string_lossy().trim().to_owned();
         if title.is_empty() {
             return None;
         }
         let artist = props.Artist().map(|artist| artist.to_string_lossy().trim().to_owned()).unwrap_or_default();
-        Some(CompactMedia { title, artist })
+        Some(CompactMedia { title, artist, source, playing })
+    }
+
+    pub fn control_compact_media(source: &str, action: &str) -> bool {
+        let _com = com();
+        let Ok(session) = Manager::RequestAsync()
+            .and_then(|op| op.get())
+            .and_then(|manager| manager.GetCurrentSession()) else { return false };
+        if !session.SourceAppUserModelId().is_ok_and(|id| id.to_string_lossy() == source) {
+            return false;
+        }
+        let result = match action {
+            "previous" => session.TrySkipPreviousAsync(),
+            "playPause" => session.TryTogglePlayPauseAsync(),
+            "next" => session.TrySkipNextAsync(),
+            _ => return false,
+        };
+        result.and_then(|op| op.get()).unwrap_or(false)
     }
 
     fn publish_compact_media(app: &AppHandle, item: Option<CompactMedia>) {

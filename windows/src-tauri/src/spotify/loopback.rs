@@ -129,16 +129,18 @@ async fn read_callback(
 }
 
 async fn reply(mut stream: tokio::net::TcpStream, result: Result<(), String>) {
+    let name = crate::APP_NAME;
     let message = match result {
-        Ok(()) => "Spotify conectado ao Coucou! Pode fechar esta aba.",
-        Err(error) if error == "access_denied" => "A autorização do Spotify foi cancelada. Pode fechar esta aba.",
-        Err(_) => "A conexão com o Spotify falhou. Confira o erro nas Configurações do Coucou.",
+        Ok(()) => format!("Spotify conectado ao {name}! Pode fechar esta aba."),
+        Err(error) if error == "access_denied" => "A autorização do Spotify foi cancelada. Pode fechar esta aba.".into(),
+        Err(_) => format!("A conexão com o Spotify falhou. Confira o erro nas Configurações do {name}."),
     };
-    write_page(&mut stream, "200 OK", message).await;
+    write_page(&mut stream, "200 OK", &message).await;
 }
 
 async fn write_page(stream: &mut tokio::net::TcpStream, status: &str, message: &str) {
-    let body = format!("<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><title>Coucou · Spotify</title><main><p>{message}</p></main></html>");
+    let name = crate::APP_NAME;
+    let body = format!("<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><title>{name} · Spotify</title><main><p>{message}</p></main></html>");
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n{body}",
         body.len(),

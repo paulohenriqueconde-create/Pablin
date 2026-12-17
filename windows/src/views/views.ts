@@ -6,6 +6,8 @@ import { h, svg, clear, dot } from "./dom";
 import { ICONS } from "./icons";
 import { Ticker } from "./ticker";
 import { State, type AgentTask, type OverviewPanel } from "../core/state";
+import { buildTaigaPanel } from "./taiga";
+import { buildAgenda } from "./agenda";
 import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
 import { createMiniBot } from "../mochi/minibots";
 import { createServiceMochi, SERVICE_MOCHI_COLORS } from "../mochi/service-bots";
@@ -25,8 +27,8 @@ import { buildWardrobe } from "./wardrobe";
 import { buildUpdate } from "./update";
 import { buildWhatsNew } from "./whatsnew";
 import { buildLaunch } from "./launch";
-import { buildSpotifyCard } from "./spotify";
-import { SPOTIFY_ID, Spotify } from "../core/spotify";
+import { buildSpotifyCard, buildSystemMediaCard } from "./spotify";
+import { SPOTIFY_ID, Spotify, type CompactMedia } from "../core/spotify";
 import { buildWhatsAppCard } from "./whatsapp";
 import { WHATSAPP_ID, WhatsApp } from "../core/whatsapp";
 import { DISCORD_COLOR, DISCORD_ID, Discord } from "../core/discord";
@@ -46,6 +48,7 @@ import { language, t, tl, type Msg } from "../i18n/i18n";
 import type { ViewCommand } from "../island/shortcuts";
 
 export interface ViewActions {
+  compactMedia(): CompactMedia | null;
   setView(v: IslandViewName): void;
   showOverviewPanel(panel: OverviewPanel): void;
   setGameModeEnabled(enabled: boolean): Promise<void>;
@@ -76,7 +79,7 @@ export interface ViewActions {
   /** The island takes the keyboard (a text field in a card) or gives it back. */
   keyboard(on: boolean): void;
   /** Something is being typed in a card: the island stays open until it is sent or cleared. */
-  holdOpen(on: boolean, source?: "launch" | "spotify" | "opens" | "ponto" | "whatsapp"): void;
+  holdOpen(on: boolean, source?: "launch" | "spotify" | "opens" | "ponto" | "whatsapp" | "taiga" | "agenda"): void;
   /** A Claude Code session was started from the launch card: Mochi is pleased, the island folds. */
   launched(): void;
 }
@@ -172,6 +175,14 @@ export function buildHeader(actions: ViewActions): ViewHost {
     class: "tab tab-game", title: tl("Game Mode"), "aria-label": tl("Game Mode"),
     onclick: () => { actions.blip(); actions.showOverviewPanel("game"); },
   }, svg(ICONS.gamepad, 18, { stroke: 1.7 }));
+  const tabTaiga = h("button", {
+    class: "tab", title: tl("Taiga analysis"), "aria-label": tl("Taiga analysis"),
+    onclick: () => { actions.blip(); actions.showOverviewPanel("taiga"); },
+  }, svg(ICONS.check, 17, { stroke: 2 }));
+  const tabAgenda = h("button", {
+    class: "tab tab-agenda", title: tl("Reminder agenda"), "aria-label": tl("Reminder agenda"),
+    onclick: () => { actions.blip(); actions.showOverviewPanel("agenda"); },
+  }, svg(ICONS.timer, 17));
 
   const gearBtn = h("button", { title: tl("Settings"), onclick: () => go("settings") }, svg(ICONS.gearLine, 18, { stroke: 1.6 }));
   const soundBtn = h("button", { title: tl("Mute"), onclick: () => actions.toggleSound() }, svg(ICONS.speakerLine, 18, { stroke: 1.6 }));
@@ -198,7 +209,7 @@ export function buildHeader(actions: ViewActions): ViewHost {
   const el = h(
     "div",
     { id: "header" },
-    h("div", { class: "tabs" }, tabHome, tabChat, tabDrop, tabLaunch, tabDiscord, tabLauncher, tabSystem, tabPulso, tabOpens, tabGame),
+    h("div", { class: "tabs" }, tabHome, tabChat, tabDrop, tabLaunch, tabDiscord, tabLauncher, tabSystem, tabPulso, tabOpens, tabGame, tabTaiga, tabAgenda),
     h("div", { class: "header-actions" }, planPills, gearBtn, soundBtn, closeBtn),
   );
   const headerActions = el.lastElementChild as HTMLElement;
@@ -228,6 +239,12 @@ export function buildHeader(actions: ViewActions): ViewHost {
       tabGame.style.display = State.os === "windows" ? "" : "none";
       tabGame.classList.toggle("on", panel === "game");
       tabGame.setAttribute("aria-pressed", String(panel === "game"));
+      tabTaiga.style.display = State.os === "windows" ? "" : "none";
+      tabTaiga.classList.toggle("on", panel === "taiga");
+      tabTaiga.setAttribute("aria-pressed", String(panel === "taiga"));
+      tabAgenda.style.display = State.os === "windows" ? "" : "none";
+      tabAgenda.classList.toggle("on", panel === "agenda");
+      tabAgenda.setAttribute("aria-pressed", String(panel === "agenda"));
       tabDiscord.classList.toggle("on", onDiscord);
       tabDiscord.setAttribute("aria-pressed", String(onDiscord));
       tabDiscord.style.display = discordEnabled ? "" : "none";
@@ -314,7 +331,19 @@ function buildOverview(actions: ViewActions): ViewHost {
     holdOpen: (on) => actions.holdOpen(on, "ponto"),
     keyboard: actions.keyboard,
   });
-  const panels = { launcher, system, pulso, opens, game, ponto };
+  const taiga = buildTaigaPanel({
+    compact: true,
+    openFull: () => void Bridge.openSettingsWindow("taiga"),
+    keyboard: actions.keyboard,
+    holdOpen: (on) => actions.holdOpen(on, "taiga"),
+  });
+  const agenda = buildAgenda({
+    compact: true,
+    keyboard: actions.keyboard,
+    holdOpen: (on) => actions.holdOpen(on, "agenda"),
+  });
+  const media = buildSystemMediaCard(actions.compactMedia);
+  const panels = { launcher, system, pulso, opens, game, ponto, taiga, agenda, media };
   // WhatsApp's card too: its reply field keeps the draft and the keyboard while messages arrive.
   // Mail's card too (classic Outlook): the search field keeps its text and the keyboard.
   const mailCard = buildMailCard({ keyboard: (on) => actions.keyboard(on) });
@@ -336,19 +365,27 @@ function buildOverview(actions: ViewActions): ViewHost {
   let detailOpen = false;
   let lastFocus: string | null = null;
   let mode: "ticker" | "card" | "plan" | "diff" | "spotify" | "whatsapp" | "discord" | "mail" | "yandex" | OverviewPanel | null = null;
+  let cardMotion: Animation | undefined;
   let cardKey = "";
   /** The list row highlighted at the last sync, to scroll only when it moves. */
   let shownSelection: number | null = null;
 
-  // The overview is no longer synced after it closes, so stop capture on the state change.
+  const syncPanelVisibility = () => {
+    const panel = !State.paused && !planCardOpen() && !document.hidden ? State.visibleOverviewPanel : null;
+    taiga.sync(panel === "taiga");
+    agenda.sync(panel === "agenda");
+  };
+  // The overview is no longer synced after it closes, so stop activity on the state change.
   State.subscribe(() => {
     if (State.visibleOverviewPanel !== "ponto" || State.paused) ponto.sync(false);
+    syncPanelVisibility();
     syncPlanTimer();
     if (activeDiffId != null && (State.view !== "overview" || State.mode !== "expanded")) {
       activeDiffId = null;
     }
   });
   document.addEventListener("visibilitychange", syncPlanTimer);
+  document.addEventListener("visibilitychange", syncPanelVisibility);
   // Escape steps back out of the diff before it closes the island.
   window.addEventListener(
     "keydown",
@@ -425,7 +462,9 @@ function buildOverview(actions: ViewActions): ViewHost {
     },
     sync() {
       const task = State.focusTask;
-      if (task?.id !== lastFocus) {
+      const previousMode = mode;
+      const focusChanged = (task?.id ?? null) !== lastFocus;
+      if (focusChanged) {
         lastFocus = task?.id ?? null;
         detailOpen = false;
         activeDiffId = null;
@@ -468,6 +507,8 @@ function buildOverview(actions: ViewActions): ViewHost {
         if (panel === "opens") opens.syncPauseTimer();
         if (panel === "game") game.sync();
         if (panel === "ponto") ponto.sync(!State.paused);
+        if (panel === "taiga" || panel === "agenda") syncPanelVisibility();
+        if (panel === "media") media.sync();
       } else if (task && diff) {
         const key = `diff~${task.id}~${diff.id}`;
         if (key !== cardKey) {
@@ -559,6 +600,15 @@ function buildOverview(actions: ViewActions): ViewHost {
           clear(leftBody);
           leftBody.append(renderIntegrationCard(task, hooks));
         }
+      }
+
+      if (previousMode !== null && (mode !== previousMode || focusChanged) && !document.hidden &&
+          !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        cardMotion?.cancel();
+        cardMotion = leftBody.animate?.(
+          [{ opacity: 0.68, transform: "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 260, easing: "cubic-bezier(0.22, 0.72, 0.3, 1)" },
+        );
       }
 
       jump.style.display = detailOpen || mode === "plan" || mode === "diff" || State.visibleOverviewPanel ? "none" : "";

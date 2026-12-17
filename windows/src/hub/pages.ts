@@ -1,4 +1,4 @@
-// The pages of the Coucou window drawn here, by id: Flow, Mail, Mochis, Memory and the
+// The pages of the Coucou window drawn here, by id: Flow, Mail, Taiga, Mochis, Memory and the
 // plans (shell.ts draws the island's settings pages from settings/main.ts).
 
 import type { FlowPageRenderer, PageId } from "./shell";
@@ -11,6 +11,8 @@ import { flowSettingsPage } from "./pages/flowsettings";
 import { voicePage } from "./pages/voice";
 import { roomPage } from "./pages/room";
 import { mailBannedPage, mailOverviewPage, mailRulesPage, mailVIPPage } from "./pages/mail";
+import { taigaPage } from "./pages/taiga";
+import { agendaPage } from "./pages/agenda";
 import { memoryRecurrencesPage, memorySearchPage, memorySettingsPage, memoryUsagePage } from "./pages/memory";
 import { mochisCloudPage, mochisResultsPage, mochisTeamPage } from "./pages/mochis";
 import { plansPage } from "./pages/plans";
@@ -31,6 +33,8 @@ export const FLOW_PAGE_RENDERERS: Partial<Record<PageId, FlowPageRenderer>> = {
   mailRules: mailRulesPage,
   mailBanned: mailBannedPage,
   mailVIP: mailVIPPage,
+  taiga: taigaPage,
+  agenda: agendaPage,
   mochisTeam: mochisTeamPage,
   mochisResults: mochisResultsPage,
   mochisCloud: mochisCloudPage,

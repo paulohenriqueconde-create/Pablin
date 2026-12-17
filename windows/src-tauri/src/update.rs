@@ -4,14 +4,14 @@
 // Nothing is asked of GitHub before the user says yes: the island asks once
 // (again a day later at most if the card was left unanswered), or Settings →
 // General → Updates. "Check now" is a click, so it works either way. Once
-// allowed, Coucou looks at launch and every 6 hours: one unauthenticated
-// `GET /repos/Louis-CFM/coucou/releases`, no cookies, nothing about the user.
+// allowed, Coucou checks GitHub at launch and every 6 hours, without cookies
+// or credentials. Windows reads the signed update manifest, Linux lists releases.
 //
 // Windows: the installer this copy came from — the per-user setup.exe in
 // %LOCALAPPDATA%\Coucou, the per-machine .msi under Program Files — is
 // downloaded from GitHub only (redirects to github.com, api.github.com and
-// *.githubusercontent.com, nothing else), checked against the SHA-256 GitHub
-// publishes for that asset, then run; Coucou quits and the installer starts it
+// *.githubusercontent.com) and verified with the configured signing key
+// before being run. Coucou quits and the installer starts it
 // again. Anything else (the portable exe, every Linux package) gets the
 // release page: people update those the way they installed them.
 //
@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+#[cfg(windows)]
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,16 +31,34 @@ use tauri::{AppHandle, Emitter};
 use crate::i18n::t;
 use crate::island::WINDOW_LABEL;
 
-pub const RELEASES_URL: &str = "https://api.github.com/repos/Louis-CFM/coucou/releases?per_page=30";
-/// Where "What's new" goes when no release is known.
-pub const RELEASES_PAGE: &str = "https://github.com/Louis-CFM/coucou/releases";
+const MANIFEST_SUFFIX: &str = "/latest/download/latest.json";
 
-/// This platform's release tags: `windows-vX.Y.Z` / `linux-vX.Y.Z`. Never the
-/// rolling `windows-latest` / `linux-latest`, nor the Mac's `v…` or Android's.
-#[cfg(windows)]
-pub const TAG_PREFIX: &str = "windows-v";
+#[derive(Deserialize)]
+struct ReleaseConfig {
+    endpoints: [String; 1],
+    #[cfg(windows)]
+    pubkey: String,
+}
+
+fn release_config() -> &'static ReleaseConfig {
+    static CONFIG: OnceLock<ReleaseConfig> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid Tauri configuration");
+        serde_json::from_value(config["plugins"]["updater"].clone())
+            .expect("updater configuration")
+    })
+}
+
+fn releases_page() -> &'static str {
+    release_config().endpoints[0].strip_suffix(MANIFEST_SUFFIX)
+        .expect("GitHub latest.json endpoint")
+}
+
+#[cfg(any(windows, test))]
+const WINDOWS_TAG_PREFIX: &str = "windows-v";
 #[cfg(not(windows))]
-pub const TAG_PREFIX: &str = "linux-v";
+const LINUX_TAG_PREFIX: &str = "linux-v";
 
 /// Once allowed, a look every 6 hours (GitHub allows 60 unauthenticated calls an hour).
 pub const CHECK_INTERVAL: i64 = 6 * 3600;
@@ -51,6 +71,7 @@ const FIRST_TICK: Duration = Duration::from_secs(30);
 /// How often the schedule is looked at; GitHub is only called when `should_check` says so.
 const TICK: Duration = Duration::from_secs(3600);
 /// An installer bigger than this is not Coucou's (0.5.0's .msi is 14 MB).
+#[cfg(windows)]
 const MAX_INSTALLER: u64 = 512 * 1024 * 1024;
 
 // ── Releases ──────────────────────────────────────────────────────────────────
@@ -60,8 +81,7 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
-    /// GitHub's `digest` for the file, `sha256:<hex>`.
-    pub digest: Option<String>,
+    pub signature: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +156,7 @@ pub fn allowed_url(url: &str) -> bool {
 }
 
 /// The newest published release with this platform's tag in `GET /releases`.
+#[cfg(any(not(windows), test))]
 pub fn latest(json: &[u8], prefix: &str) -> Option<Release> {
     let Ok(Value::Array(list)) = serde_json::from_slice::<Value>(json) else { return None };
     let releases = list.iter().filter_map(|r| {
@@ -158,7 +179,7 @@ pub fn latest(json: &[u8], prefix: &str) -> Option<Release> {
                             name: a.get("name")?.as_str()?.to_string(),
                             url: a.get("browser_download_url")?.as_str()?.to_string(),
                             size: a.get("size").and_then(Value::as_u64).unwrap_or(0),
-                            digest: a.get("digest").and_then(Value::as_str).map(str::to_string),
+                            signature: None,
                         })
                     })
                     .collect()
@@ -178,10 +199,46 @@ pub fn latest(json: &[u8], prefix: &str) -> Option<Release> {
     })
 }
 
-/// "sha256:E823…" → the 64 lowercase hex digits; anything else → None.
+/// Parses the GitHub asset digest used by the WhatsApp gateway downloader.
 pub fn parse_digest(digest: &str) -> Option<String> {
     let hex = digest.strip_prefix("sha256:")?;
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
+}
+
+#[cfg(any(windows, test))]
+fn manifest_release(json: &[u8], page: &str, arch: &str) -> Option<Release> {
+    let manifest: Value = serde_json::from_slice(json).ok()?;
+    let tag = format!("{WINDOWS_TAG_PREFIX}{}", manifest.get("version")?.as_str()?);
+    let version = version_from_tag(&tag, WINDOWS_TAG_PREFIX)?;
+    let platforms = manifest.get("platforms")?.as_object()?;
+    let assets = [(InstallKind::Setup, "nsis"), (InstallKind::Msi, "msi")]
+        .into_iter()
+        .filter_map(|(kind, installer)| {
+            let platform = platforms.get(&format!("windows-{arch}-{installer}"))?;
+            let name = asset_name(kind, &version)?;
+            let url = platform.get("url")?.as_str()?;
+            if url != format!("{page}/download/{tag}/{name}") || !allowed_url(url) {
+                return None;
+            }
+            let signature = platform.get("signature")?.as_str()?.trim();
+            if signature.is_empty() {
+                return None;
+            }
+            Some(Asset {
+                name,
+                url: url.to_owned(),
+                size: platform.get("size").and_then(Value::as_u64).unwrap_or(0),
+                signature: Some(signature.to_owned()),
+            })
+        })
+        .collect();
+    Some(Release {
+        version,
+        page_url: format!("{page}/tag/{tag}"),
+        tag,
+        headline: headline(manifest.get("notes").and_then(Value::as_str)),
+        assets,
+    })
 }
 
 // ── How this copy was installed ───────────────────────────────────────────────
@@ -203,20 +260,21 @@ fn win_path(p: &str) -> String {
 }
 
 /// The installer that put `exe` where it is, from its folder alone: Tauri's
-/// NSIS installer (per user) uses %LOCALAPPDATA%\Coucou, its MSI (per machine)
-/// Program Files\Coucou. `has_uninstaller` is whether NSIS's uninstall.exe sits
+/// NSIS (per user) uses %LOCALAPPDATA%, and MSI (per machine) uses Program Files.
+/// Recognize the Pablin and legacy Coucou folders. `has_uninstaller` is whether NSIS's uninstall.exe sits
 /// next to it, so a portable exe someone copied into that folder isn't taken
 /// for an installed one.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn install_kind(exe: &str, has_uninstaller: bool, local_app_data: Option<&str>, program_files: &[String]) -> InstallKind {
     let exe = win_path(exe);
     let Some((dir, _)) = exe.rsplit_once('\\') else { return InstallKind::Manual };
+    let Some((parent, "pablin" | "coucou")) = dir.rsplit_once('\\') else { return InstallKind::Manual };
     if let Some(local) = local_app_data.filter(|l| !l.trim().is_empty()) {
-        if dir == format!("{}\\coucou", win_path(local)) {
+        if parent == win_path(local) {
             return if has_uninstaller { InstallKind::Setup } else { InstallKind::Manual };
         }
     }
-    if program_files.iter().filter(|p| !p.trim().is_empty()).any(|p| dir == format!("{}\\coucou", win_path(p))) {
+    if program_files.iter().filter(|p| !p.trim().is_empty()).any(|p| parent == win_path(p)) {
         return InstallKind::Msi;
     }
     InstallKind::Manual
@@ -225,9 +283,10 @@ pub fn install_kind(exe: &str, has_uninstaller: bool, local_app_data: Option<&st
 /// The release asset for an install kind: exactly the name the release
 /// workflow publishes, nothing else.
 pub fn asset_name(kind: InstallKind, version: &str) -> Option<String> {
+    let product = crate::WINDOWS_APP_NAME;
     match kind {
-        InstallKind::Setup => Some(format!("Coucou-Windows-{version}-setup.exe")),
-        InstallKind::Msi => Some(format!("Coucou-Windows-{version}.msi")),
+        InstallKind::Setup => Some(format!("{product}-Windows-{version}-setup.exe")),
+        InstallKind::Msi => Some(format!("{product}-Windows-{version}.msi")),
         InstallKind::Manual => None,
     }
 }
@@ -521,9 +580,18 @@ fn github_client(timeout: Duration) -> Result<reqwest::Client, String> {
 }
 
 async fn fetch_latest() -> Result<Option<Release>, String> {
+    #[cfg(windows)]
+    let (url, accept) = (&release_config().endpoints[0], "application/json");
+    #[cfg(not(windows))]
+    let (url, accept) = {
+        let repo = releases_page().strip_prefix("https://github.com/")
+            .and_then(|url| url.strip_suffix("/releases"))
+            .ok_or("repositório de atualizações inválido")?;
+        (format!("https://api.github.com/repos/{repo}/releases?per_page=30"), "application/vnd.github+json")
+    };
     let response = github_client(Duration::from_secs(30))?
-        .get(RELEASES_URL)
-        .header("Accept", "application/vnd.github+json")
+        .get(url.as_str())
+        .header("Accept", accept)
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -531,7 +599,12 @@ async fn fetch_latest() -> Result<Option<Release>, String> {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
     let body = crate::net::read_capped(response, crate::net::MAX_BODY).await?;
-    Ok(latest(&body, TAG_PREFIX))
+    #[cfg(windows)]
+    return manifest_release(&body, releases_page(), std::env::consts::ARCH)
+        .map(Some)
+        .ok_or_else(|| "manifesto de atualizações inválido".into());
+    #[cfg(not(windows))]
+    return Ok(latest(&body, LINUX_TAG_PREFIX));
 }
 
 /// One look at GitHub. `manual`: "Check now" in Settings, which opens the card
@@ -632,43 +705,68 @@ pub fn install(app: &AppHandle) {
     });
 }
 
+#[cfg(not(windows))]
+async fn run(_: &AppHandle, _: &Release, _: InstallKind) -> Result<(), String> {
+    Err(t("The download failed. Try again, or get the new version on GitHub."))
+}
+
+#[cfg(windows)]
+fn decode_signing_metadata(value: &str) -> Option<String> {
+    String::from_utf8(STANDARD.decode(value.trim()).ok()?).ok()
+}
+
+#[cfg(windows)]
 async fn run(app: &AppHandle, release: &Release, kind: InstallKind) -> Result<(), String> {
     let asset = pick_asset(release, kind).ok_or_else(|| t("The download failed. Try again, or get the new version on GitHub."))?;
-    let expected = asset
-        .digest
+    let invalid = || t("The download isn't the file GitHub published for this version, so nothing was installed.");
+    let key = decode_signing_metadata(&release_config().pubkey)
+        .and_then(|key| minisign_verify::PublicKey::decode(&key).ok())
+        .ok_or_else(invalid)?;
+    let signature = asset
+        .signature
         .as_deref()
-        .and_then(parse_digest)
-        .ok_or_else(|| t("GitHub gave no checksum for this download, so nothing was installed."))?;
-    if asset.size == 0 || asset.size > MAX_INSTALLER {
-        return Err(t("The download isn't the file GitHub published for this version, so nothing was installed."));
+        .and_then(decode_signing_metadata)
+        .and_then(|signature| minisign_verify::Signature::decode(&signature).ok())
+        .ok_or_else(invalid)?;
+    // Tauri signs the trusted comment together with the payload. Checking its
+    // version prevents a manifest from relabeling an older signed installer.
+    let signed_version = signature.trusted_comment().rsplit_once('\t')
+        .and_then(|(_, version)| version.strip_prefix("version:"));
+    if signed_version != Some(release.version.as_str()) {
+        return Err(invalid());
+    }
+    let mut verifier = key.verify_stream(&signature).map_err(|_| invalid())?;
+    if asset.size > MAX_INSTALLER {
+        return Err(invalid());
     }
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("coucou-update-{}-{nonce}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|_| t("The download failed. Try again, or get the new version on GitHub."))?;
+    std::fs::create_dir(&dir).map_err(|_| t("The download failed. Try again, or get the new version on GitHub."))?;
     let path = dir.join(&asset.name);
 
-    let got = download(app, asset, &path).await.inspect_err(|_| {
+    download(app, asset, &path, &mut verifier).await.inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&dir);
     })?;
     set_phase(app, Phase::Verifying);
-    if got != expected {
+    if verifier.finalize().is_err() {
         let _ = std::fs::remove_dir_all(&dir);
-        return Err(t("The download isn't the file GitHub published for this version, so nothing was installed."));
+        return Err(invalid());
     }
 
     let system_root = std::env::var("SystemRoot").ok();
     let (program, args) = installer_command(kind, &path, system_root.as_deref())
         .ok_or_else(|| t("The download failed. Try again, or get the new version on GitHub."))?;
     std::process::Command::new(program).args(args).spawn().map_err(|err| {
+        let _ = std::fs::remove_dir_all(&dir);
         crate::log::line(format!("update: could not start the installer: {err}"));
         t("Windows blocked the installer. Get the new version from its release page instead.")
     })?;
     Ok(())
 }
 
-/// Streams the asset to `path` from GitHub only, hashing as it comes, with the
-/// progress on the card. Returns the SHA-256 of exactly `asset.size` bytes.
-async fn download(app: &AppHandle, asset: &Asset, path: &Path) -> Result<String, String> {
+/// Streams the asset to disk and feeds its detached signature verifier.
+#[cfg(windows)]
+async fn download(app: &AppHandle, asset: &Asset, path: &Path, verifier: &mut minisign_verify::StreamVerifier<'_>) -> Result<(), String> {
     use std::io::Write;
     let failed = || t("The download failed. Try again, or get the new version on GitHub.");
     if !allowed_url(&asset.url) {
@@ -683,29 +781,33 @@ async fn download(app: &AppHandle, asset: &Asset, path: &Path) -> Result<String,
     if response.status().as_u16() != 200 || response.url().scheme() != "https" || !allowed_host(response.url().host_str()) {
         return Err(failed());
     }
-    let mut out = std::fs::File::create(path).map_err(|_| failed())?;
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let size = if asset.size > 0 { Some(asset.size) } else { response.content_length() };
+    if size.is_some_and(|size| size == 0 || size > MAX_INSTALLER) {
+        return Err(failed());
+    }
+    let mut out = std::fs::File::create_new(path).map_err(|_| failed())?;
     let mut got: u64 = 0;
     let mut last_emit = std::time::Instant::now();
     while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
         got += chunk.len() as u64;
-        if got > asset.size {
+        if got > size.unwrap_or(MAX_INSTALLER) {
             return Err(t("The download isn't the file GitHub published for this version, so nothing was installed."));
         }
         // Defender holding or removing the file shows up here.
         out.write_all(&chunk).map_err(|_| t("Windows blocked the installer. Get the new version from its release page instead."))?;
-        hash.update(&chunk);
+        verifier.update(&chunk);
         if last_emit.elapsed() > Duration::from_millis(250) {
             last_emit = std::time::Instant::now();
-            set_phase(app, Phase::Downloading { fraction: got as f64 / asset.size as f64 });
+            if let Some(size) = size {
+                set_phase(app, Phase::Downloading { fraction: got as f64 / size as f64 });
+            }
         }
     }
     out.flush().map_err(|_| failed())?;
-    drop(out);
-    if got != asset.size {
+    if got == 0 || size.is_some_and(|size| got != size) {
         return Err(failed());
     }
-    Ok(hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(())
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────────
@@ -797,7 +899,7 @@ pub fn update_install(app: AppHandle) {
 #[tauri::command]
 pub fn update_open_page() {
     let page = state().latest.as_ref().map(|r| r.page_url.clone()).filter(|u| allowed_url(u));
-    crate::platform::open_url(page.as_deref().unwrap_or(RELEASES_PAGE));
+    crate::platform::open_url(page.as_deref().unwrap_or_else(|| releases_page()));
 }
 
 #[cfg(test)]
@@ -810,45 +912,45 @@ mod tests {
     fn fixture() -> Vec<u8> {
         serde_json::json!([
             { "tag_name": "windows-v0.6.0", "draft": true, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/windows-v0.6.0", "assets": [] },
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/windows-v0.6.0", "assets": [] },
             { "tag_name": "windows-v0.7.0", "draft": false, "prerelease": true,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/windows-v0.7.0", "assets": [] },
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/windows-v0.7.0", "assets": [] },
             { "tag_name": "v0.9.0", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/v0.9.0",
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/v0.9.0",
               "body": "## What's new\n\n- **WhatsApp in one click** — Mac",
               "assets": [{ "name": "Coucou.zip", "size": 34228988,
-                "browser_download_url": "https://github.com/Louis-CFM/coucou/releases/download/v0.9.0/Coucou.zip",
+                "browser_download_url": "https://github.com/test-owner/pablin/releases/download/v0.9.0/Coucou.zip",
                 "digest": "sha256:24175a765704082c8b2e751f8b5ccb76b1eb3440ff2fd1e9c4cbe780c2193baa" }] },
             { "tag_name": "windows-v0.5.0", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/windows-v0.5.0",
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/windows-v0.5.0",
               "body": "Coucou for Windows 0.5.0 — Mochi at the top of your screen.\n\n## What's new\n\n- **Flow dictation** on Windows — hold right Ctrl\n- Other things",
               "assets": [
-                { "name": "Coucou-Windows-0.5.0-setup.exe", "size": 10950620,
-                  "browser_download_url": "https://github.com/Louis-CFM/coucou/releases/download/windows-v0.5.0/Coucou-Windows-0.5.0-setup.exe",
+                { "name": "Pablin-Windows-0.5.0-setup.exe", "size": 10950620,
+                  "browser_download_url": "https://github.com/test-owner/pablin/releases/download/windows-v0.5.0/Pablin-Windows-0.5.0-setup.exe",
                   "digest": "sha256:e8234a092e8fe1bf6eed0395e6db13052be8fe47413949c2b7fa368467342337" },
-                { "name": "Coucou-Windows-0.5.0.msi", "size": 14086144,
-                  "browser_download_url": "https://github.com/Louis-CFM/coucou/releases/download/windows-v0.5.0/Coucou-Windows-0.5.0.msi",
+                { "name": "Pablin-Windows-0.5.0.msi", "size": 14086144,
+                  "browser_download_url": "https://github.com/test-owner/pablin/releases/download/windows-v0.5.0/Pablin-Windows-0.5.0.msi",
                   "digest": "sha256:79bced83c414722e84d47e99005a37910147624dc5e4edf55aa66ff6462cd09f" }] },
             { "tag_name": "windows-latest", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/windows-latest",
-              "assets": [{ "name": "Coucou-Windows-setup.exe", "size": 10950620,
-                "browser_download_url": "https://github.com/Louis-CFM/coucou/releases/download/windows-latest/Coucou-Windows-setup.exe",
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/windows-latest",
+              "assets": [{ "name": "Pablin-Windows-setup.exe", "size": 10950620,
+                "browser_download_url": "https://github.com/test-owner/pablin/releases/download/windows-latest/Pablin-Windows-setup.exe",
                 "digest": "sha256:e8234a092e8fe1bf6eed0395e6db13052be8fe47413949c2b7fa368467342337" }] },
             { "tag_name": "linux-v0.5.0", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/linux-v0.5.0", "body": "Coucou for Linux 0.5.0",
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/linux-v0.5.0", "body": "Coucou for Linux 0.5.0",
               "assets": [{ "name": "Coucou-Linux-0.5.0-x86_64.AppImage", "size": 107960824,
-                "browser_download_url": "https://github.com/Louis-CFM/coucou/releases/download/linux-v0.5.0/Coucou-Linux-0.5.0-x86_64.AppImage",
+                "browser_download_url": "https://github.com/test-owner/pablin/releases/download/linux-v0.5.0/Coucou-Linux-0.5.0-x86_64.AppImage",
                 "digest": "sha256:b59e0a8e432b782ea029cc825d37675033e7ff4069d70d376c1d268495a242af" }] },
             { "tag_name": "linux-latest", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/linux-latest", "assets": [] },
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/linux-latest", "assets": [] },
             { "tag_name": "android-v0.2.0", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/android-v0.2.0", "assets": [] },
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/android-v0.2.0", "assets": [] },
             { "tag_name": "windows-v0.10.0", "draft": false, "prerelease": false,
               "html_url": "https://evil.example.com/windows-v0.10.0", "assets": [] },
             { "tag_name": "windows-v0.4.0", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/windows-v0.4.0", "assets": [] },
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/windows-v0.4.0", "assets": [] },
             { "tag_name": "linux-v0.4.0", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/Louis-CFM/coucou/releases/tag/linux-v0.4.0", "assets": [] }
+              "html_url": "https://github.com/test-owner/pablin/releases/tag/linux-v0.4.0", "assets": [] }
         ])
         .to_string()
         .into_bytes()
@@ -881,7 +983,7 @@ mod tests {
         // Not the draft 0.6.0, the prerelease 0.7.0, the Mac's 0.9.0 or the 0.10.0 whose page isn't GitHub's.
         assert_eq!(w.version, "0.5.0");
         assert_eq!(w.tag, "windows-v0.5.0");
-        assert_eq!(w.page_url, "https://github.com/Louis-CFM/coucou/releases/tag/windows-v0.5.0");
+        assert_eq!(w.page_url, "https://github.com/test-owner/pablin/releases/tag/windows-v0.5.0");
         assert_eq!(w.headline.as_deref(), Some("Flow dictation"));
         assert_eq!(w.assets.len(), 2);
         let l = latest(&fixture(), "linux-v").unwrap();
@@ -915,8 +1017,8 @@ mod tests {
             assert!(!allowed_host(Some(host)), "{host}");
         }
         assert!(!allowed_host(None));
-        assert!(allowed_url("https://github.com/Louis-CFM/coucou/releases/download/x/y.msi"));
-        assert!(!allowed_url("http://github.com/Louis-CFM/coucou"));
+        assert!(allowed_url("https://github.com/test-owner/pablin/releases/download/x/y.msi"));
+        assert!(!allowed_url("http://github.com/test-owner/pablin"));
         assert!(!allowed_url("file:///C:/Windows/notepad.exe"));
         assert!(!allowed_url("not a url"));
     }
@@ -927,10 +1029,12 @@ mod tests {
         let pf = vec![r"C:\Program Files".to_string(), r"C:\Program Files (x86)".to_string()];
         let kind = |exe: &str, uninst: bool| install_kind(exe, uninst, local, &pf);
         assert_eq!(kind(r"C:\Users\Ana\AppData\Local\Coucou\coucou.exe", true), InstallKind::Setup);
+        assert_eq!(kind(r"C:\Users\Ana\AppData\Local\Pablin\coucou.exe", true), InstallKind::Setup);
         assert_eq!(kind(r"c:\users\ana\appdata\local\COUCOU\Coucou.exe", true), InstallKind::Setup);
         // A portable exe copied there: no NSIS uninstaller next to it.
         assert_eq!(kind(r"C:\Users\Ana\AppData\Local\Coucou\coucou.exe", false), InstallKind::Manual);
         assert_eq!(kind(r"C:\Program Files\Coucou\coucou.exe", false), InstallKind::Msi);
+        assert_eq!(kind(r"C:\Program Files\Pablin\coucou.exe", false), InstallKind::Msi);
         assert_eq!(kind(r"C:\Program Files (x86)\Coucou\coucou.exe", false), InstallKind::Msi);
         // The portable exe, a build, a folder that only looks alike.
         assert_eq!(kind(r"C:\Users\Ana\Downloads\coucou.exe", true), InstallKind::Manual);
@@ -945,17 +1049,47 @@ mod tests {
     #[test]
     fn the_asset_is_the_exact_installer_for_the_kind() {
         let w = latest(&fixture(), "windows-v").unwrap();
-        assert_eq!(pick_asset(&w, InstallKind::Setup).unwrap().name, "Coucou-Windows-0.5.0-setup.exe");
-        assert_eq!(pick_asset(&w, InstallKind::Msi).unwrap().name, "Coucou-Windows-0.5.0.msi");
+        assert_eq!(pick_asset(&w, InstallKind::Setup).unwrap().name, "Pablin-Windows-0.5.0-setup.exe");
+        assert_eq!(pick_asset(&w, InstallKind::Msi).unwrap().name, "Pablin-Windows-0.5.0.msi");
         assert_eq!(pick_asset(&w, InstallKind::Manual), None);
         // A look-alike name, or one served from elsewhere, is never picked.
         let mut odd = w.clone();
         odd.assets = vec![
-            Asset { name: "Coucou-Windows-setup.exe".into(), url: w.assets[0].url.clone(), size: 1, digest: None },
-            Asset { name: "Coucou-Windows-0.5.0.msi".into(), url: "https://evil.example.com/x.msi".into(), size: 1, digest: None },
+            Asset { name: "Pablin-Windows-setup.exe".into(), url: w.assets[0].url.clone(), size: 1, signature: None },
+            Asset { name: "Pablin-Windows-0.5.0.msi".into(), url: "https://evil.example.com/x.msi".into(), size: 1, signature: None },
         ];
         assert_eq!(pick_asset(&odd, InstallKind::Setup), None);
         assert_eq!(pick_asset(&odd, InstallKind::Msi), None);
+    }
+
+    #[test]
+    fn manifest_selects_the_signed_installer_for_each_kind() {
+        let page = "https://github.com/test-owner/pablin/releases";
+        let base = format!("{page}/download/windows-v0.8.4");
+        let mut manifest = serde_json::json!({
+            "version": "0.8.4",
+            "platforms": {
+                "windows-x86_64-nsis": {
+                    "url": format!("{base}/Pablin-Windows-0.8.4-setup.exe"),
+                    "signature": "nsis-signature",
+                },
+                "windows-x86_64-msi": {
+                    "url": format!("{base}/Pablin-Windows-0.8.4.msi"),
+                    "signature": "msi-signature",
+                },
+            },
+        });
+        let parse = |value: &Value, arch| manifest_release(value.to_string().as_bytes(), page, arch).unwrap();
+        let release = parse(&manifest, "x86_64");
+        assert_eq!(release.page_url, format!("{page}/tag/windows-v0.8.4"));
+        assert_eq!(pick_asset(&release, InstallKind::Setup).unwrap().signature.as_deref(), Some("nsis-signature"));
+        assert_eq!(pick_asset(&release, InstallKind::Msi).unwrap().signature.as_deref(), Some("msi-signature"));
+        assert!(parse(&manifest, "aarch64").assets.is_empty());
+
+        manifest["platforms"]["windows-x86_64-nsis"]["signature"] = "".into();
+        manifest["platforms"]["windows-x86_64-msi"]["url"] =
+            "https://github.com/other/pablin/releases/download/windows-v0.8.4/Pablin-Windows-0.8.4.msi".into();
+        assert!(parse(&manifest, "x86_64").assets.is_empty());
     }
 
     #[test]
@@ -972,14 +1106,14 @@ mod tests {
 
     #[test]
     fn installers_run_with_tauris_update_flags() {
-        let file = Path::new(r"C:\Temp\coucou-update-1\Coucou-Windows-0.6.0-setup.exe");
+        let file = Path::new(r"C:\Temp\coucou-update-1\Pablin-Windows-0.6.0-setup.exe");
         let (program, args) = installer_command(InstallKind::Setup, file, Some(r"C:\Windows")).unwrap();
         assert_eq!(program, file);
         assert_eq!(args, ["/P", "/UPDATE", "/R"]);
-        let msi = Path::new(r"C:\Temp\coucou-update-1\Coucou-Windows-0.6.0.msi");
+        let msi = Path::new(r"C:\Temp\coucou-update-1\Pablin-Windows-0.6.0.msi");
         let (program, args) = installer_command(InstallKind::Msi, msi, Some(r"C:\Windows\")).unwrap();
         assert_eq!(program, PathBuf::from(r"C:\Windows\System32\msiexec.exe"));
-        assert_eq!(args, ["/i", r"C:\Temp\coucou-update-1\Coucou-Windows-0.6.0.msi", "/passive", "AUTOLAUNCHAPP=True"]);
+        assert_eq!(args, ["/i", r"C:\Temp\coucou-update-1\Pablin-Windows-0.6.0.msi", "/passive", "AUTOLAUNCHAPP=True"]);
         assert_eq!(installer_command(InstallKind::Msi, msi, None).unwrap().0, PathBuf::from("msiexec.exe"));
         assert_eq!(installer_command(InstallKind::Manual, file, None), None);
     }

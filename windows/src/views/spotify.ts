@@ -12,6 +12,7 @@ import { Bridge } from "../core/bridge";
 import { State } from "../core/state";
 import {
   SPOTIFY_GREEN, SPOTIFY_ID, Spotify, currentArtwork, formatTime, isAd, spotifyPosition, volumeLevel, withPlaying,
+  type CompactMedia,
   type SpotifyAlbum, type SpotifyAlbumDetail, type SpotifyArtistOverview, type SpotifyArtistRef, type SpotifyImage,
   type SpotifySearchResults, type SpotifySearchTrack, type SpotifyTrack, type SpotifyVolume, type SpotifyVolumeChange,
 } from "../core/spotify";
@@ -21,6 +22,45 @@ import { planCardOpen } from "./usage";
 import { createServiceMochi } from "../mochi/service-bots";
 
 // ── Playback controls ───────────────────────────────────────────────────────
+
+export function buildSystemMediaCard(current: () => CompactMedia | null) {
+  const title = h("strong");
+  const artist = h("span", { class: "dim" });
+  const feedback = h("p", { role: "status" });
+  const previous = button(ICONS.backward, tl("Previous track"), "previous");
+  const toggle = button(ICONS.pause, tl("Pause"), "playPause");
+  const next = button(ICONS.forward, tl("Next track"), "next");
+  const el = h("div", { class: "int-card system-media-card" },
+    h("div", { class: "np-text" }, title, artist),
+    h("div", { class: "np-buttons" }, previous, toggle, next),
+    feedback,
+  );
+
+  function button(icon: string, label: ReturnType<typeof tl>, action: "previous" | "playPause" | "next") {
+    return h("button", { class: "icon-btn", type: "button", title: label, "aria-label": label,
+      onclick: async () => {
+        const media = current();
+        if (!media) return;
+        feedback.textContent = "";
+        const changed = await Bridge.compactMediaControl(media.source, action);
+        if (!changed && current()?.source === media.source) feedback.textContent = t("Media control unavailable");
+      },
+    }, svg(icon, 16));
+  }
+
+  return { el, sync() {
+    const media = current();
+    title.textContent = media?.title ?? t("No active media session");
+    artist.textContent = media?.artist ?? "";
+    for (const control of [previous, toggle, next]) control.disabled = !media;
+    const label = media?.playing ? t("Pause") : t("Play");
+    if (toggle.title !== label) {
+      toggle.title = label;
+      toggle.setAttribute("aria-label", label);
+      toggle.replaceChildren(svg(media?.playing ? ICONS.pause : ICONS.play, 16));
+    }
+  } };
+}
 
 /** Play/pause, at once on the page, then in Spotify (SpotifyController.playPause). */
 export function togglePlay() {

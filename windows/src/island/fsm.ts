@@ -90,6 +90,13 @@ export class IslandStateMachine {
    * bar from it.
    */
   homeCollapseDueAt: number | null = null;
+  onHomeCollapseDeadline?: () => void;
+
+  private setHomeCollapseDeadline(deadline: number | null) {
+    if (this.homeCollapseDueAt === deadline) return;
+    this.homeCollapseDueAt = deadline;
+    this.onHomeCollapseDeadline?.();
+  }
 
   private homeDelay = 15;
   private compactDelay: number | null = null;
@@ -246,10 +253,10 @@ export class IslandStateMachine {
     const seconds = this.compactDelay === null && this.byHover ? this.hoverCloseDelay : this.homeDelay;
     if (this.protectedFromCollapse || (this.compactDelay !== null && seconds === 0)) return;
     const ms = seconds * 1000;
-    this.homeCollapseDueAt = performance.now() + ms;
+    this.setHomeCollapseDeadline(performance.now() + ms);
     this.homeCollapse = window.setTimeout(() => {
       this.homeCollapse = null;
-      this.homeCollapseDueAt = null;
+      this.setHomeCollapseDeadline(null);
       // An alert pinned while the countdown ran keeps the island open.
       if (this.state === "home" && !this.protectedFromCollapse) {
         this.byHover = false;
@@ -281,7 +288,7 @@ export class IslandStateMachine {
     const id = this[which];
     if (id != null) window.clearTimeout(id);
     this[which] = null;
-    if (which === "homeCollapse") this.homeCollapseDueAt = null;
+    if (which === "homeCollapse") this.setHomeCollapseDeadline(null);
   }
 
   cancelTimers() {

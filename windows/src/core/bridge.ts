@@ -24,6 +24,8 @@ import type { LauncherKind, LauncherPreferences, LauncherShortcut } from "./laun
 import type { SystemControls, SystemVolume, WindowsSettingsUri } from "./system-controls";
 import type { PulsoCredentialKind, PulsoDetail, PulsoDevice } from "./pulso";
 import type { OpensCall, OpensCallAction, OpensCredentialKind, OpensState } from "./opens";
+import type { TaigaAccount, TaigaCard, TaigaDetail, TaigaList } from "./taiga";
+import type { AgendaInput, AgendaItem } from "./agenda";
 import type { PontoAccount, PontoReceipt, PontoStatus } from "./ponto";
 import type { GameModeSnapshot } from "./gamemode";
 import type { DiscordRpcStatus, DiscordSnapshot, DiscordStatus, DiscordVoiceAction, DiscordVoiceState } from "./discord";
@@ -238,15 +240,15 @@ export const Bridge = {
 
   /** Shrink the window down to the invisible wake strip (hidden) or back to full. */
   /** Folds the window to `width`×`height` (the closed island) or grows it back to the panel. */
-  setCollapsed: (collapsed: boolean, width?: number, height?: number) =>
-    call<void>("set_collapsed", { collapsed, width: width ?? null, height: height ?? null }),
+  setCollapsed: (collapsed: boolean, width?: number, height?: number, taiga = false) =>
+    call<void>("set_collapsed", { collapsed, width: width ?? null, height: height ?? null, taiga }),
 
   /**
    * Pushes the island shape in window coordinates. Rust flips click-through from
    * its own cursor poll, so the flag is never a frame behind a click.
    */
-  setIslandRect: (x: number, y: number, width: number, height: number, pillRadius: number | null) =>
-    call<void>("set_island_rect", { x, y, width, height, pillRadius }),
+  setIslandRect: (x: number, y: number, width: number, height: number, pillRadius: number | null, roundAll: boolean) =>
+    call<void>("set_island_rect", { x, y, width, height, pillRadius, roundAll }),
 
   /** Give the window keyboard focus (chat field) and take it away again. */
   focusWindow: (focused: boolean) => call<void>("focus_window", { focused }),
@@ -342,6 +344,20 @@ export const Bridge = {
   pontoGetStatus: () => callOrThrow<PontoStatus>("ponto_get_status"),
   pontoRegister: (latitude: number, longitude: number, photoBase64?: string) =>
     callOrThrow<PontoReceipt>("ponto_register", { latitude, longitude, photoBase64 }),
+  taigaAccount: () => callOrThrow<TaigaAccount | null>("taiga_account"),
+  taigaLogin: (username: string, password: string) => callOrThrow<TaigaAccount>("taiga_login", { username, password }),
+  taigaLogout: () => callOrThrow<void>("taiga_logout"),
+  taigaList: () => callOrThrow<TaigaList>("taiga_list"),
+  taigaDetail: ({ kind, id }: TaigaCard) => callOrThrow<TaigaDetail>("taiga_detail", { kind, id }),
+  taigaClaim: ({ kind, id, version }: TaigaCard, accountId: number) =>
+    callOrThrow<{ detail: TaigaDetail | null }>("taiga_claim", { kind, id, version, accountId }),
+  taigaReply: ({ kind, id, version }: TaigaCard, accountId: number, text: string) =>
+    callOrThrow<{ detail: TaigaDetail | null }>("taiga_reply", { kind, id, version, accountId, text }),
+  agendaList: () => callOrThrow<AgendaItem[]>("agenda_list"),
+  agendaSave: (input: AgendaInput) => callOrThrow<AgendaItem[]>("agenda_save", { input }),
+  agendaComplete: (id: string) => callOrThrow<AgendaItem[]>("agenda_complete", { id }),
+  agendaSnooze: (id: string, minutes: number) => callOrThrow<AgendaItem[]>("agenda_snooze", { id, minutes }),
+  agendaDelete: (id: string) => callOrThrow<AgendaItem[]>("agenda_delete", { id }),
   gameModeState: () => call<GameModeSnapshot>("game_mode_state"),
   gameModeSetEnabled: (enabled: boolean) => callOrThrow<GameModeSnapshot>("game_mode_set_enabled", { enabled }),
   getSystemControls: () => call<SystemControls>("get_system_controls"),
@@ -549,6 +565,8 @@ export const Bridge = {
   /** Reads the player again (the card came on screen) and reports it. */
   spotifyRefresh: (knownArtwork: string | null) => call<SpotifyState | null>("spotify_refresh", { knownArtwork }),
   compactMedia: () => call<CompactMedia>("compact_media"),
+  compactMediaControl: (source: string, action: "previous" | "playPause" | "next") =>
+    call<boolean>("compact_media_control", { source, action }),
   spotifyVolume: (change?: SpotifyVolumeChange) => call<SpotifyVolume>("spotify_audio_volume", {
     level: change?.level,
     toggleMute: change?.toggleMute,

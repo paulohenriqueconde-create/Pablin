@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Coucou",
-  "version": "0.8.3",
+  "productName": "Pablin",
+  "mainBinaryName": "coucou",
+  "version": "0.8.4",
   "identifier": "fr.louisraille.coucou",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -18,7 +19,7 @@
     "windows": [
       {
         "label": "island",
-        "title": "Coucou",
+        "title": "Pablin",
         "url": "index.html",
         "width": 240,
         "height": 6,
@@ -39,6 +40,12 @@
       }
     ]
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMxMDg1MEQwQzNDQTZDRDAKUldUUWJNckQwRkFJTVFWMVZKZmYzelpUQ1JEV2FoK2FPakVrYTVweVFkMTlvZnlmT3ZZNDZQRXoK",
+      "endpoints": ["https://github.com/paulohenriqueconde-create/Pablin/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
@@ -52,8 +59,9 @@
     "copyright": "© Louis Raille",
     "category": "DeveloperTool",
     "shortDescription": "Mochi lives at the top of your screen",
-    "longDescription": "Coucou puts Mochi at the top of your screen: it shows your Claude Code sessions and a few integrations, and lets you approve, answer, chat and drop files without leaving what you are doing.",
+    "longDescription": "O Pablin coloca o Mochi no topo da tela para acompanhar sessões e integrações, responder e aprovar ações sem sair do que você está fazendo.",
     "windows": {
+      "wix": { "upgradeCode": "664695e2-338f-541b-8d41-6266d176533c" },
       "nsis": {
         "installMode": "currentUser",
         "languages": ["English", "French"],

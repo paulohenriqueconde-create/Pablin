@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFakeDom } from "./fakedom.mjs";
+import { emit } from "./tauri.mjs";
 
 installFakeDom();
 
@@ -364,10 +365,45 @@ test("the user's folder adds skins, a file of theirs wins over a shipped one, an
   setUserSkins([minimal({ id: "party", name: "Party" }), minimal({ id: "topHat", name: "My top hat" })]);
   assert.equal(heard, 1, "the same set again says nothing");
 
+  setUserSkins([minimal({ id: "party", name: "Party", glow: "#FF8800" }), minimal({ id: "topHat", name: "My top hat" })]);
+  assert.equal(heard, 2, "editing the art while keeping the same ID tells the renderer");
+  assert.equal(skinFor("skin:party").glow, "#FF8800");
+
   setUserSkins([]);
   off();
-  assert.equal(heard, 2);
+  assert.equal(heard, 3);
   assert.equal(skinFor("skin:party"), undefined);
   assert.equal(skinFor("skin:topHat").name, "Top hat", "the shipped one is back");
   assert.equal(parseOutfit("skin:party"), "auto", "a removed file is no longer a choice");
+});
+
+test("a folder event loads a new skin in the island without opening the wardrobe", async (context) => {
+  const { Bridge } = await import("../src/core/bridge.ts");
+  const { watchUserSkins } = await import("../src/mochi/skin-loader.ts");
+  let files = [];
+  const request = context.mock.method(Bridge, "userSkins", async () => files);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const lifetime = new AbortController();
+  globalThis.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  try {
+    await watchUserSkins(lifetime.signal);
+    const selection = "skin:folderEvent";
+    assert.equal(parseOutfit(selection), "auto");
+    files = ["\uFEFF" + JSON.stringify(minimal({ id: "folderEvent" }))];
+    emit("user-skins-changed", null);
+    emit("user-skins-changed", null);
+    context.mock.timers.runAll();
+    await new Promise(setImmediate);
+    assert.equal(parseOutfit(selection), selection);
+    assert.equal(request.mock.callCount(), 2, "the two hot reload events use one read");
+  } finally {
+    lifetime.abort();
+    setUserSkins([]);
+  }
+});
+
+test("the original WebRota skin ships in the wardrobe", () => {
+  const skin = skinFor("skin:webrotaMochi");
+  assert.equal(skin?.names["pt-BR"], "WebRota");
+  assert.ok(skin.shapes.length > 0);
 });

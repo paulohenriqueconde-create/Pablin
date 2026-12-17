@@ -1,6 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Coucou",
   "bundle": {
+    "longDescription": "Coucou puts Mochi at the top of your screen: it shows your Claude Code sessions and a few integrations, and lets you approve, answer, chat and drop files without leaving what you are doing.",
     "targets": [
       "appimage",
       "deb",

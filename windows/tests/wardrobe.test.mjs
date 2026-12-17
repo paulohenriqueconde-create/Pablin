@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  OUTFIT_SELECTIONS, OUTFIT_LABELS, SeasonCache, easterDate, parseOutfit, resolveOutfit,
+  OUTFIT_SELECTIONS, OUTFIT_LABELS, SeasonCache, easterDate, mochiOutfitSelection, parseOutfit, resolveOutfit,
   seasonalOutfit, wardrobeHeader,
 } from "../src/mochi/wardrobe.ts";
 import { DEFAULT_SETTINGS } from "../src/core/state.ts";
@@ -12,6 +12,20 @@ import { DEFAULT_SETTINGS } from "../src/core/state.ts";
 /** A local calendar day, at noon so no time zone can push it into the next one. */
 const day = (y, m, d) => new Date(y, m - 1, d, 12);
 const season = (y, m, d) => seasonalOutfit(day(y, m, d));
+
+test("each Mochi inherits the shared outfit or uses its own wardrobe choice", () => {
+  const settings = {
+    mochiOutfit: "crown",
+    mochiOutfits: { integration_spotify: "skin:robot", ponto: "none", opens: "auto", future: "unknown" },
+  };
+  assert.equal(mochiOutfitSelection(settings), "crown");
+  assert.equal(mochiOutfitSelection(settings, "integration_whatsapp"), "crown");
+  assert.equal(mochiOutfitSelection(settings, "integration_spotify"), "skin:robot");
+  assert.equal(mochiOutfitSelection(settings, "ponto"), "none");
+  assert.equal(mochiOutfitSelection(settings, "opens"), "auto");
+  assert.equal(mochiOutfitSelection(settings, "future"), "crown");
+  assert.equal(mochiOutfitSelection({ mochiOutfit: "bow" }, "ponto"), "bow");
+});
 
 test("witch hat from October 1 to November 1", () => {
   assert.equal(season(2026, 9, 30), "none");
