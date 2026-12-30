@@ -16,7 +16,7 @@ mod events;
 #[path = "toasts.rs"]
 mod toasts;
 
-use super::Error;
+use super::{Error, PhoneMode};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +63,8 @@ pub struct Call {
 struct Tracker {
     paused: bool,
     enabled: bool,
+    webphone: bool,
+    sip_device: Option<String>,
     generation: u64,
     next: u64,
     call: Option<Call>,
@@ -74,6 +76,8 @@ struct Tracker {
 static TRACKER: Mutex<Tracker> = Mutex::new(Tracker {
     paused: false,
     enabled: false,
+    webphone: false,
+    sip_device: None,
     generation: 0,
     next: 0,
     call: None,
@@ -90,6 +94,35 @@ pub fn snapshot() -> Option<Call> {
 
 fn emit(app: &AppHandle, call: Option<&Call>) {
     let _ = app.emit_to(crate::island::WINDOW_LABEL, "opens-call-state", call);
+}
+
+#[cfg(windows)]
+fn current_sip_worker(generation: u64) -> bool {
+    TRACKER.lock().is_ok_and(|tracker| {
+        tracker.enabled && !tracker.webphone && tracker.generation == generation
+    })
+}
+
+#[cfg(windows)]
+fn peer_status(app: &AppHandle, generation: u64, extension: &str, online: bool) {
+    if current_sip_worker(generation) {
+        let _ = app.emit_to(
+            crate::island::WINDOW_LABEL,
+            "opens-sip-peer-status",
+            serde_json::json!({ "extension": extension, "online": online }),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn dial_failed(app: &AppHandle, generation: u64, extension: &str, message: Option<&str>) {
+    if current_sip_worker(generation) {
+        let _ = app.emit_to(
+            crate::island::WINDOW_LABEL,
+            "opens-dial-failed",
+            serde_json::json!({ "extension": extension, "message": message }),
+        );
+    }
 }
 
 impl Tracker {
@@ -200,18 +233,23 @@ impl Tracker {
 }
 
 pub fn sync(app: &AppHandle, force: bool) {
-    let enabled = cfg!(windows)
-        && app
-            .try_state::<crate::Shared>()
-            .is_some_and(|shared| shared.settings.lock().is_ok_and(|s| s.opens_enabled));
+    let (enabled, webphone, sip_device) = app.try_state::<crate::Shared>()
+        .and_then(|shared| shared.settings.lock().ok().map(|s| {
+            let webphone = s.opens_phone_mode == PhoneMode::Webphone;
+            let device = if webphone { None } else { super::extension(&s.opens_extension).map(str::to_owned) };
+            (cfg!(windows) && s.opens_enabled, webphone, device)
+        }))
+        .unwrap_or_default();
     let Ok(mut tracker) = TRACKER.lock() else {
         return;
     };
     let enabled = enabled && !tracker.paused;
-    if tracker.enabled == enabled && !force {
+    if tracker.enabled == enabled && tracker.webphone == webphone && tracker.sip_device == sip_device && !force {
         return;
     }
     tracker.enabled = enabled;
+    tracker.webphone = webphone;
+    tracker.sip_device = sip_device.clone();
     tracker.generation = tracker.generation.wrapping_add(1);
     for worker in tracker.workers.drain(..) {
         worker.abort();
@@ -225,16 +263,18 @@ pub fn sync(app: &AppHandle, force: bool) {
         let generation = tracker.generation;
         let events_app = app.clone();
         tracker.workers.push(
-            tauri::async_runtime::spawn(events::run(events_app, generation))
+            tauri::async_runtime::spawn(events::run(events_app, generation, sip_device))
                 .inner()
                 .abort_handle(),
         );
-        let toasts_app = app.clone();
-        tracker.workers.push(
-            tauri::async_runtime::spawn(toasts::run(toasts_app, generation))
-                .inner()
-                .abort_handle(),
-        );
+        if webphone {
+            let toasts_app = app.clone();
+            tracker.workers.push(
+                tauri::async_runtime::spawn(toasts::run(toasts_app, generation))
+                    .inner()
+                    .abort_handle(),
+            );
+        }
     }
 }
 
@@ -410,7 +450,7 @@ pub(super) fn originated(
     #[cfg(windows)]
     {
         let mut tracker = TRACKER.lock().ok()?;
-        if !tracker.enabled {
+        if !tracker.enabled || !tracker.webphone {
             return None;
         }
         let mut call = match tracker.call.as_ref() {
@@ -671,7 +711,7 @@ pub(super) async fn act(app: AppHandle, action: Action, id: Option<String>) -> R
                 std::time::Instant::now() + Duration::from_secs(4),
                 || {
                     TRACKER.lock().is_ok_and(|state| {
-                        state.enabled && matches(state.call.as_ref(), expected.as_deref())
+                        state.enabled && state.webphone && matches(state.call.as_ref(), expected.as_deref())
                     })
                 },
             )

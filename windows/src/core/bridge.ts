@@ -18,14 +18,16 @@ import type {
   SpotifyVolumeChange,
 } from "./spotify";
 import type { YandexMusicState } from "./yandex-music";
+import type { GoogleSession } from "./google-account";
 import type { UpdateStatus } from "./update";
 import type { WaIslandView, WaSettingsView, WaTestResult } from "./whatsapp";
 import type { LauncherKind, LauncherPreferences, LauncherShortcut } from "./launcher";
 import type { SystemControls, SystemVolume, WindowsSettingsUri } from "./system-controls";
 import type { PulsoCredentialKind, PulsoDetail, PulsoDevice } from "./pulso";
-import type { OpensCall, OpensCallAction, OpensCredentialKind, OpensState } from "./opens";
+import type { OpensCall, OpensCallAction, OpensCredentialKind, OpensPhoneMode, OpensSipConfig, OpensState } from "./opens";
 import type { TaigaAccount, TaigaCard, TaigaDetail, TaigaList } from "./taiga";
 import type { AgendaInput, AgendaItem } from "./agenda";
+import type { VaultNote, VaultSyncSummary } from "./vault";
 import type { PontoAccount, PontoReceipt, PontoStatus } from "./ponto";
 import type { GameModeSnapshot } from "./gamemode";
 import type { DiscordRpcStatus, DiscordSnapshot, DiscordStatus, DiscordVoiceAction, DiscordVoiceState } from "./discord";
@@ -324,6 +326,9 @@ export const Bridge = {
   pulsoClearCredential: () => callOrThrow<void>("pulso_clear_credential"),
   pulsoTest: () => callOrThrow<void>("pulso_test_connection"),
   opensCredentialKind: () => callOrThrow<OpensCredentialKind | null>("opens_credential_kind"),
+  opensSipHasPassword: () => callOrThrow<boolean>("opens_sip_has_password"),
+  opensSipSetPassword: (password: string) => callOrThrow<void>("opens_sip_set_password", { password }),
+  opensSipConfig: () => callOrThrow<OpensSipConfig>("opens_sip_config"),
   opensSetCredential: (kind: OpensCredentialKind, value: string, email?: string) =>
     callOrThrow<void>("opens_set_credential", { kind, value, email }),
   opensClearCredential: () => callOrThrow<void>("opens_clear_credential"),
@@ -332,8 +337,8 @@ export const Bridge = {
   opensSetPause: (pauseName: string, alreadyPaused: boolean) =>
     callOrThrow<void>("opens_set_pause", { pauseName, alreadyPaused }),
   opensUnpause: () => callOrThrow<void>("opens_unpause"),
-  opensDial: (to: string, fromOverride?: string) =>
-    callOrThrow<string | null>("opens_dial", { to, fromOverride }),
+  opensDial: (to: string, fromOverride: string, phoneMode: OpensPhoneMode) =>
+    callOrThrow<string | null>("opens_dial", { to, fromOverride, phoneMode }),
   opensCallState: () => call<OpensCall>("opens_call_state"),
   opensCallAction: (action: OpensCallAction, callId?: string) =>
     callOrThrow<void>("opens_call_action", { action, callId }),
@@ -358,6 +363,12 @@ export const Bridge = {
   agendaComplete: (id: string) => callOrThrow<AgendaItem[]>("agenda_complete", { id }),
   agendaSnooze: (id: string, minutes: number) => callOrThrow<AgendaItem[]>("agenda_snooze", { id, minutes }),
   agendaDelete: (id: string) => callOrThrow<AgendaItem[]>("agenda_delete", { id }),
+  vaultListNotes: () => callOrThrow<VaultNote[]>("vault_list_notes"),
+  vaultReadNote: (filename: string) => callOrThrow<string>("vault_read_note", { filename }),
+  vaultSaveNote: (filename: string, content: string) =>
+    callOrThrow<VaultNote>("vault_save_note", { filename, content }),
+  vaultDeleteNote: (filename: string) => callOrThrow<void>("vault_delete_note", { filename }),
+  vaultSync: () => callOrThrow<VaultSyncSummary>("vault_sync"),
   gameModeState: () => call<GameModeSnapshot>("game_mode_state"),
   gameModeSetEnabled: (enabled: boolean) => callOrThrow<GameModeSnapshot>("game_mode_set_enabled", { enabled }),
   getSystemControls: () => call<SystemControls>("get_system_controls"),
@@ -586,6 +597,12 @@ export const Bridge = {
   spotifyAuthStatus: () => call<SpotifyAuthStatus>("spotify_auth_status"),
   spotifyConnect: (clientId: string) => callOrThrow<void>("spotify_connect", { clientId }),
   spotifyDisconnect: () => callOrThrow<void>("spotify_disconnect"),
+
+  googleSessionStatus: () => callOrThrow<GoogleSession>("google_session_status"),
+  googleLogin: () => callOrThrow<GoogleSession>("google_login"),
+  googleLogout: () => callOrThrow<void>("google_logout"),
+  driveSyncConfigPush: () => callOrThrow<void>("drive_sync_config_push"),
+  driveSyncConfigPull: () => callOrThrow<boolean>("drive_sync_config_pull", { confirmed: true }),
 
   // ── WhatsApp (src-tauri/src/whatsapp) ─────────────────────────────────────
   /** The island's copy, asked once at start (then the "whatsapp" event). Island only. */

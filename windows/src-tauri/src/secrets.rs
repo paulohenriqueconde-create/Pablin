@@ -129,12 +129,14 @@ pub const INTERNAL_KEYS: &[&str] = &[
     "whatsapp-webhook-secret",
     "discord-rpc-credential",
     "spotify-web-credential",
+    "google-oauth-session",
     #[cfg(windows)]
     "ponto-meu-credential",
     #[cfg(windows)]
     "taiga-refresh-token",
     "pulso-credential",
     "opens-credential",
+    "opens-sip-password",
 ];
 
 #[cfg(windows)]

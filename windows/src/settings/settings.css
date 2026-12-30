@@ -90,6 +90,84 @@ section > h2 {
   font-size: 12.5px;
 }
 
+.google-account-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.google-account-info {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+
+.google-account-row > button {
+  flex: 0 0 auto;
+}
+
+.google-account-profile {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.google-account-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.09);
+  font-weight: 600;
+}
+
+.google-account-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.google-account-status[data-pending]::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.google-account-status:empty,
+.google-account-profile:empty,
+.google-account-error:empty {
+  display: none;
+}
+
+.google-account-error {
+  color: #ff8d97;
+}
+
+.google-drive-settings:not([hidden]) {
+  display: grid;
+  gap: 9px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.google-drive-confirmation:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  max-width: 56ch;
+}
+
 .ponto-account-form:not([hidden]) {
   display: grid;
   gap: 10px;

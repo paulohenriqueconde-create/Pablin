@@ -553,10 +553,13 @@ body {
 .tabs {
   display: flex;
   gap: 5px;
+  min-width: 0;
   padding-left: 14px;
 }
 
 .tab {
+  flex: 0 1 30px;
+  min-width: 24px;
   width: 30px;
   height: 22px;
   display: grid;
@@ -3459,6 +3462,10 @@ input[type="range"]::-webkit-slider-thumb {
 .opens-button:enabled:hover { background: rgba(255, 255, 255, 0.13); }
 .opens-button:disabled { opacity: 0.55; }
 
+.opens-dial-trigger { display: inline-flex; flex: 0 0 auto; -webkit-app-region: no-drag; }
+.opens-dial-trigger > button:disabled { pointer-events: none; }
+.opens-field.opens-dial-channel { flex: 0 0 auto; width: auto; }
+
 .opens-refresh {
   display: grid;
   place-items: center;
@@ -3565,6 +3572,9 @@ input[type="range"]::-webkit-slider-thumb {
 .opens-incoming .opens-decline:enabled:hover,
 .opens-button.opens-decline:enabled:hover { background: #54343c; }
 .opens-dial-info { justify-content: space-between; }
+.opens-sip-actions { flex: 0 0 auto; }
+.opens-card .opens-button[hidden],
+.opens-card .opens-extension[hidden] { display: none; }
 
 
 .opens-incoming-compact {

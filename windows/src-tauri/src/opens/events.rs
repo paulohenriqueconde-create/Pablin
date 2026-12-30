@@ -1,4 +1,4 @@
-use super::{ended, report, Phase};
+use super::{dial_failed, ended, peer_status, report, Phase};
 use crate::opens::{extension, token, user, ActiveToken, Error};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -41,19 +41,19 @@ struct Operator {
     device: String,
 }
 
-pub(super) async fn run(app: AppHandle, generation: u64) {
+pub(super) async fn run(app: AppHandle, generation: u64, device_override: Option<String>) {
     let mut delay = Duration::from_secs(4);
     loop {
         let started = std::time::Instant::now();
         match token(None).await {
             Ok(auth) => {
                 if let Ok(profile) = user(&auth).await {
+                    let device = device_override.clone().or_else(|| profile.endpoint.map(|value| value.text()));
                     let (Some(user), Some(company), Some(device)) =
-                        (profile.id, profile.company_id, profile.endpoint)
+                        (profile.id, profile.company_id, device)
                     else {
                         return;
                     };
-                    let device = device.text();
                     let Some(device) = extension(&device) else {
                         return;
                     };
@@ -203,15 +203,91 @@ fn field(value: &Value, field: &str) -> Option<String> {
     (!clean.trim().is_empty()).then_some(clean)
 }
 
+fn redact_call_message(mut rest: &str) -> String {
+    let word_char = |c: char| c.is_ascii_alphanumeric() || "-_.+/%".contains(c);
+    let opaque = |word: &str| {
+        word.len() >= 24
+            && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_+/%".contains(&b))
+    };
+    let mut result = String::new();
+    while let Some(start) = rest.find(word_char) {
+        let (prefix, tail) = rest.split_at(start);
+        let (word, after) = tail.split_at(tail.find(|c| !word_char(c)).unwrap_or(tail.len()));
+        result.push_str(prefix);
+        let key = word.to_ascii_lowercase().replace(['-', '_'], "");
+        let sensitive = [
+            "password", "passwd", "senha", "token", "secret", "authorization", "apikey", "accesskey", "cookie",
+        ].iter().any(|&name| key.contains(name))
+            || matches!(key.as_str(), "auth" | "jwt" | "pwd" | "pass" | "passphrase" | "credential" | "credentials" | "key" | "sessionid" | "xauth");
+        let assignment = after.trim_start_matches([' ', '\t', '\'', '"']).starts_with([':', '=']);
+        let auth_scheme = matches!(key.as_str(), "bearer" | "basic" | "digest" | "jwt")
+            && after.starts_with([' ', '\t']);
+        let uri = after.strip_prefix("://").or_else(|| {
+            matches!(key.as_str(), "sip" | "sips").then(|| after.strip_prefix(':')).flatten()
+        });
+        let uri_credentials = uri
+            .and_then(|value| value.split(['/', '?', '#', ' ', '\r', '\n', '>', '"', '\'']).next())
+            .and_then(|authority| authority.rsplit_once('@'))
+            .is_some_and(|(user, _)| after.starts_with("://") || user.contains(':'));
+        if (sensitive && (assignment || after.starts_with([' ', '\t']))) || auth_scheme || uri_credentials {
+            // A credencial pode ter espaços, aspas ou parâmetros adicionais.
+            result.push_str("[oculto]");
+            return result.chars().take(320).collect();
+        }
+        if opaque(word) {
+            result.push_str("[oculto]");
+            rest = after;
+            continue;
+        }
+        for (index, segment) in word.split('/').enumerate() {
+            if index > 0 {
+                result.push('/');
+            }
+            let jwt = segment.starts_with("eyJ") && segment.contains('.');
+            result.push_str(if jwt || opaque(segment.trim_end_matches('.')) { "[oculto]" } else { segment });
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    result.chars().take(320).collect()
+}
+
 fn receive(app: &AppHandle, generation: u64, frame: &str, operator: &Operator) {
     let Ok((event, payload)) = serde_json::from_str::<(String, Value)>(frame) else {
         return;
     };
+    if event.strip_prefix("peerStatus-") == Some(operator.device.as_str()) {
+        let online = [payload.get("online"), payload.pointer("/data/online")]
+            .into_iter()
+            .flatten()
+            .find_map(Value::as_bool);
+        if let Some(online) = online {
+            peer_status(app, generation, &operator.device, online);
+        }
+        let status = match online {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "[ausente]",
+        };
+        crate::log::line(format!("[opens-discagem cstate] evento={event} online={status}"));
+    }
     if field(payload.get("agent").unwrap_or(&Value::Null), "peer")
         .or_else(|| field(&payload, "peer"))
         .is_some_and(|peer| peer != operator.device)
     {
         return;
+    }
+    if event == "call-failed" {
+        let message = [payload.get("message"), payload.pointer("/error/message"), payload.pointer("/data/message")]
+            .into_iter()
+            .flatten()
+            .find_map(Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(redact_call_message);
+        let log_message = message.as_deref().unwrap_or("[ausente]");
+        crate::log::line(format!("[opens-discagem cstate] evento=call-failed message={log_message:?}"));
+        dial_failed(app, generation, &operator.device, message.as_deref());
     }
     let key = field(&payload, "linkedid");
     let channel = field(&payload, "channel");

@@ -1,7 +1,43 @@
 import { t } from "../i18n/i18n";
 
 export type OpensCredentialKind = "login" | "jwt";
-export type OpensCallAction = "answer" | "decline" | "hangup" | "survey";
+export type OpensCallAction = "answer" | "decline" | "hangup" | "survey" | "mute";
+export type OpensPhoneMode = "webphone" | "sip";
+export const OPENS_SIP_DOMAIN = "cl4750sr2.sip.opens.com.br";
+export const OPENS_SIP_WS = `wss://${OPENS_SIP_DOMAIN}:8089/ws`;
+
+export interface OpensSipConfig {
+  extension: string;
+  password: string;
+  domain: string;
+  wsUrl: string;
+  microphone: boolean;
+}
+
+export interface OpensSipState {
+  registration: "off" | "connecting" | "registered" | "registrationFailed";
+  call: OpensCall | null;
+  error: string;
+}
+
+export const OPENS_SIP_CALLBACK_TIMEOUT_MS = 12_000;
+
+export function opensSipCallbackTimeout(registration: OpensSipState["registration"]): string {
+  const seconds = OPENS_SIP_CALLBACK_TIMEOUT_MS / 1000;
+  if (registration !== "registered") return `A Opens aceitou a discagem, mas o ramal estava sem registro SIP ao fim dos ${seconds} s de espera.`;
+  return `O Softphone Pablin ficou sem o retorno da discagem em ${seconds} s. Confira o roteamento do ramal na Opens.`;
+}
+
+export function validOpensSipServer(wsUrl: string, domain: string): boolean {
+  const isOpens = (host: string) => /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+sip\.opens\.com\.br$/i.test(host);
+  try {
+    const ws = new URL(wsUrl);
+    return ws.protocol === "wss:" && isOpens(ws.hostname) && isOpens(domain) &&
+      !ws.username && !ws.password && !wsUrl.includes("?") && !wsUrl.includes("#");
+  } catch {
+    return false;
+  }
+}
 
 export interface OpensCall {
   id: string;
@@ -9,6 +45,7 @@ export interface OpensCall {
   label: string;
   callbackExtension?: string;
   answerRequested?: boolean;
+  muted?: boolean;
   autoAnswerFailed?: boolean;
   autoAnswerError?: "callControl" | "openPhone" | "callInputBlocked" | "callInputUnconfirmed";
 }
@@ -45,6 +82,16 @@ export function opensError(error: unknown): string {
     }
   }
   switch (error) {
+    case "sipMissingCredential": return "Salve a senha SIP do ramal nas configurações do Opens.";
+    case "sipInvalidServer": return "Informe um servidor WSS e um domínio SIP válidos da Opens.";
+    case "sipRegistrationTimeout": return "A Opens não confirmou o registro do ramal em 4 segundos.";
+    case "sipRegistrationRejected": return "A Opens rejeitou o registro. Confira o ramal e a senha SIP.";
+    case "sipRegistrationFailed": return "Falha no registro SIP. Confira a conexão e tente novamente.";
+    case "sipMicrophoneConsent": return "Autorize o microfone nas configurações do Softphone Pablin.";
+    case "sipMicrophoneUnavailable": return "O microfone está bloqueado ou indisponível. Confira as permissões do Windows.";
+    case "sipAutoAnswerTimeout": return "O microfone demorou a responder ao atendimento automático.";
+    case "sipPlaybackBlocked": return "O áudio da chamada foi bloqueado. Confira a saída de áudio e as permissões do aplicativo.";
+    case "sipCallFailed": return "A sessão de áudio SIP falhou. Confira a conexão e tente novamente.";
     case "missingCredential": return t("Add an Opens credential in Settings.");
     case "invalidCredential": return t("Enter valid Opens credentials.");
     case "credentialStore": return t("Windows could not access the Opens credential.");

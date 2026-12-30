@@ -39,6 +39,8 @@ import { pulsoSection } from "./pulso";
 import { opensSection } from "./opens";
 import { pontoSection } from "./ponto";
 import { spotifySettings } from "./spotify";
+import { googleAccountSection } from "./google-account";
+import { GoogleAccount } from "../core/google-account";
 import { SPOTIFY_ID } from "../core/spotify";
 import { WHATSAPP_ID, type WaSettingsView } from "../core/whatsapp";
 import { DISCORD_ID, discordDesktopLabel, discordStatusLabel, type DiscordPreferences, type DiscordStatus } from "../core/discord";
@@ -1193,11 +1195,6 @@ function legacyIslandBehavior() {
     autoClose.value = String(settings.autoCloseInterval);
     void save();
   });
-  const sync = () => {
-    if (document.activeElement !== autoClose) autoClose.value = String(Math.round(settings.autoCloseInterval));
-  };
-  autoClose.addEventListener("blur", sync);
-
   const closed = h("select", { id: "closed-island-style" },
     h("option", { value: "mochi", text: t("Mochi, as on a Mac without a notch") }),
     h("option", { value: "time", text: t("The time") }),
@@ -1212,6 +1209,11 @@ function legacyIslandBehavior() {
     settings.closedIsland = closed.value;
     void save();
   });
+  const sync = () => {
+    if (document.activeElement !== autoClose) autoClose.value = String(Math.round(settings.autoCloseInterval));
+    closed.value = closedIsland(settings.closedIsland);
+  };
+  autoClose.addEventListener("blur", sync);
   const rows = [
     h("div", { class: "row" }, h("label", { for: closed.id, text: t("Closed island shows") }), closed),
     h("div", { class: "hint", text: t("A PC has no notch: once closed, a small island stays at the top of the screen. Hover it to bring Coucou back. Hidden, move the pointer to the very top of the screen.") }),
@@ -1264,21 +1266,22 @@ function generalSection(): HTMLElement {
     h("option", { value: "primary", text: t("Main display") }),
     h("option", { value: "cursor", text: t("Display under the cursor") }),
   );
-  screen.value = settings.screen;
-  void Bridge.listMonitors().then((list) => {
-    for (const m of list ?? []) screen.append(h("option", { value: m.key, text: m.label }));
-    // Set again now the option exists. A display saved under an older key (moved,
-    // resized, or saved before names were kept) is shown by its place or its
-    // name; one that is gone shows as the main one.
+  const paintScreen = () => {
+    // Where a display key changed, match its place or name before falling back.
     const saved = settings.screen;
     const [place, name] = saved.split("|");
-    const keys = (list ?? []).map((m) => m.key);
+    const keys = Array.from(screen.options, (option) => option.value);
     screen.value =
       keys.find((k) => k === saved) ??
       (saved.startsWith("at:") ? keys.find((k) => k.split("|")[0] === place) : undefined) ??
       (name ? keys.find((k) => k.split("|")[1] === name) : undefined) ??
       saved;
     if (!screen.value) screen.value = "primary";
+  };
+  paintScreen();
+  void Bridge.listMonitors().then((list) => {
+    for (const m of list ?? []) screen.append(h("option", { value: m.key, text: m.label }));
+    paintScreen();
   });
   screen.addEventListener("change", () => {
     settings.screen = screen.value;
@@ -1321,12 +1324,17 @@ function generalSection(): HTMLElement {
   systemControls.setAttribute("aria-label", systemControlsLabel);
   setSwitch(systemControls, settings.showSystemControls);
   const autostart = toggle(settings.autostart, (v) => { settings.autostart = v; void save(); });
+  const allAlerts = toggle(settings.alertsFromAllPills, (v) => { settings.alertsFromAllPills = v; void save(); });
+  const clickOpensWindow = toggle(settings.clickOpensWindow, (v) => { settings.clickOpensWindow = v; void save(); });
   generalSync = () => {
     setSwitch(sound, settings.soundEnabled);
     setSwitch(openOnHover, settings.openOnHover);
     setSwitch(showClock, settings.showClock);
     setSwitch(systemControls, settings.showSystemControls);
     setSwitch(autostart, settings.autostart);
+    setSwitch(allAlerts, settings.alertsFromAllPills);
+    setSwitch(clickOpensWindow, settings.clickOpensWindow);
+    paintScreen();
     // A field being edited keeps what is in it; it catches up when it is left.
     if (document.activeElement !== volume) volume.value = String(settings.soundVolume);
     windowsBehavior?.sync();
@@ -1351,13 +1359,13 @@ function generalSection(): HTMLElement {
     ...(windowsBehavior ? [windowsBehavior.el] : hoverRows),
     h("div", { class: "row" },
       h("label", { text: t("Open for every pill’s alerts") }),
-      toggle(settings.alertsFromAllPills, (v) => { settings.alertsFromAllPills = v; void save(); }),
+      allAlerts,
     ),
     h("div", { class: "hint", text: t("When a pill other than the one shown finishes or hits an error, the notch shows it for a moment, then the pill you had comes back.") }),
     h("div", { "data-anchor": "general.agent-window" },
       h("div", { class: "row" },
         h("label", { text: t("Clicking an agent opens its window") }),
-        toggle(settings.clickOpensWindow, (v) => { settings.clickOpensWindow = v; void save(); }),
+        clickOpensWindow,
       ),
       h("div", { class: "hint", text: t("A click on a session's pill brings its terminal or editor forward, as Open terminal does.") }),
     ),
@@ -1817,6 +1825,8 @@ function applyDirection() {
 // ── Boot ──────────────────────────────────────────────────────────────────────
 
 async function main() {
+  // The settings webview is created at app launch, even while its window is hidden.
+  void GoogleAccount.restore();
   const boot = await Bridge.boot();
   if (boot) {
     settings = { ...settings, ...boot.settings };
@@ -1907,7 +1917,7 @@ async function render(notchPage: PageId, root: HTMLElement, ctx: HubContext, sig
   if (signal.aborted) return;
   clear(root);
   const sections: Partial<Record<PageId, () => HTMLElement[]>> = {
-    general: () => [generalSection()],
+    general: () => [googleAccountSection(signal), generalSection()],
     wardrobe: () => [wardrobeSection(signal)],
     pills: () => [activePillsSection(connected)],
     agents: () => [claudeSection(status), agentsSection(agents), planSection(status)],
@@ -1940,10 +1950,18 @@ async function render(notchPage: PageId, root: HTMLElement, ctx: HubContext, sig
           preferences: () => ({
             extension: settings.opensExtension,
             techChannel: settings.opensTechChannel,
+            mode: settings.opensPhoneMode,
+            wsUrl: settings.opensSipWsUrl,
+            domain: settings.opensSipDomain,
+            microphone: settings.opensSipMicrophone,
           }),
-          savePreferences: async ({ extension, techChannel }) => {
+          savePreferences: async ({ extension, techChannel, mode, wsUrl, domain, microphone }) => {
             settings.opensExtension = extension;
             settings.opensTechChannel = techChannel;
+            settings.opensPhoneMode = mode;
+            settings.opensSipWsUrl = wsUrl;
+            settings.opensSipDomain = domain;
+            settings.opensSipMicrophone = microphone;
             await save();
           },
           toggle,

@@ -2,6 +2,116 @@
   "about": "What's new, shown once in the island after Coucou updates itself (src/whats-new/). Every Windows and Linux release adds its entry here, in the 14 languages: 1 to 4 items, a short title and one line each, an icon from scripts/test-whats-new.py. python3 scripts/test-whats-new.py checks it.",
   "releases": [
     {
+      "version": "0.8.5",
+      "items": [
+        {
+          "icon": "phone",
+          "title": {
+            "en": "Opens softphone",
+            "zh-Hans": "Opens 软电话",
+            "hi": "Opens सॉफ्टफ़ोन",
+            "es": "Teléfono SIP de Opens",
+            "ar": "هاتف Opens البرمجي",
+            "fr": "Téléphone SIP Opens",
+            "bn": "Opens সফটফোন",
+            "pt-BR": "Softphone Opens",
+            "ru": "Софтфон Opens",
+            "id": "Softphone Opens",
+            "de": "Opens-Softphone",
+            "tr": "Opens yazılım telefonu",
+            "ko": "Opens 소프트폰",
+            "ja": "Opens ソフトフォン"
+          },
+          "detail": {
+            "en": "Make and answer SIP calls from the island, or keep using the Opens webphone.",
+            "zh-Hans": "在岛上拨打和接听 SIP 电话，也可以继续使用 Opens 网页电话。",
+            "hi": "आइलैंड से SIP कॉल करें और उठाएँ, या Opens वेबफ़ोन इस्तेमाल करते रहें।",
+            "es": "Haz y atiende llamadas SIP desde la isla o sigue usando el teléfono web de Opens.",
+            "ar": "أجرِ مكالمات SIP وردّ عليها من الجزيرة أو واصل استخدام هاتف Opens عبر الويب.",
+            "fr": "Passez et décrochez vos appels SIP depuis l’île ou gardez le téléphone web Opens.",
+            "bn": "আইল্যান্ড থেকেই SIP কল করুন ও ধরুন, অথবা Opens ওয়েবফোন ব্যবহার করুন।",
+            "pt-BR": "Faça e atenda chamadas SIP pela ilha ou continue usando o Webphone da Opens.",
+            "ru": "Звоните и отвечайте по SIP с островка или продолжайте пользоваться веб-телефоном Opens.",
+            "id": "Buat dan jawab panggilan SIP dari pulau, atau tetap gunakan telepon web Opens.",
+            "de": "Führe SIP-Anrufe über die Insel oder nutze weiter das Opens-Webtelefon.",
+            "tr": "Adadan SIP araması yapın ve yanıtlayın veya Opens web telefonunu kullanın.",
+            "ko": "아일랜드에서 SIP 전화를 걸고 받거나 Opens 웹폰을 계속 사용하세요.",
+            "ja": "アイランドから SIP 通話を発着信でき、従来の Opens ウェブ電話も利用できます。"
+          }
+        },
+        {
+          "icon": "checklist",
+          "title": {
+            "en": "Markdown notes on the island",
+            "zh-Hans": "岛上的 Markdown 笔记",
+            "hi": "आइलैंड में Markdown नोट्स",
+            "es": "Notas Markdown en la isla",
+            "ar": "ملاحظات Markdown في الجزيرة",
+            "fr": "Notes Markdown dans l’île",
+            "bn": "আইল্যান্ডে Markdown নোট",
+            "pt-BR": "Notas Markdown na ilha",
+            "ru": "Заметки Markdown на островке",
+            "id": "Catatan Markdown di pulau",
+            "de": "Markdown-Notizen auf der Insel",
+            "tr": "Adada Markdown notları",
+            "ko": "아일랜드의 Markdown 메모",
+            "ja": "アイランドの Markdown ノート"
+          },
+          "detail": {
+            "en": "Create, search and edit notes offline, with tags and a Markdown preview.",
+            "zh-Hans": "离线创建、搜索和编辑笔记，支持标签和 Markdown 预览。",
+            "hi": "टैग और Markdown पूर्वावलोकन के साथ ऑफ़लाइन नोट बनाएँ, खोजें और संपादित करें।",
+            "es": "Crea, busca y edita notas sin conexión, con etiquetas y vista previa de Markdown.",
+            "ar": "أنشئ الملاحظات وابحث فيها وحرّرها دون اتصال، مع وسوم ومعاينة Markdown.",
+            "fr": "Créez, cherchez et modifiez vos notes hors ligne, avec des tags et un aperçu Markdown.",
+            "bn": "ট্যাগ ও Markdown প্রিভিউসহ অফলাইনে নোট তৈরি, খোঁজ ও সম্পাদনা করুন।",
+            "pt-BR": "Crie, busque e edite notas offline, com tags e prévia de Markdown.",
+            "ru": "Создавайте, ищите и редактируйте заметки офлайн, с тегами и предпросмотром Markdown.",
+            "id": "Buat, cari, dan edit catatan secara luring, dengan tag dan pratinjau Markdown.",
+            "de": "Erstelle, suche und bearbeite Notizen offline, mit Tags und Markdown-Vorschau.",
+            "tr": "Etiketler ve Markdown önizlemesiyle çevrimdışı not oluşturun, arayın ve düzenleyin.",
+            "ko": "태그와 Markdown 미리보기로 오프라인에서 메모를 만들고 검색하고 편집하세요.",
+            "ja": "タグとプレビュー付きのノートをオフラインで作成、検索、編集できます。"
+          }
+        },
+        {
+          "icon": "download",
+          "title": {
+            "en": "Google Drive backup",
+            "zh-Hans": "Google 云端硬盘备份",
+            "hi": "Google Drive बैकअप",
+            "es": "Copia en Google Drive",
+            "ar": "نسخ احتياطي على Google Drive",
+            "fr": "Sauvegarde Google Drive",
+            "bn": "Google Drive ব্যাকআপ",
+            "pt-BR": "Backup no Google Drive",
+            "ru": "Резервная копия в Google Drive",
+            "id": "Cadangan Google Drive",
+            "de": "Sicherung in Google Drive",
+            "tr": "Google Drive yedekleme",
+            "ko": "Google Drive 백업",
+            "ja": "Google ドライブへのバックアップ"
+          },
+          "detail": {
+            "en": "Connect a Google account to back up preferences and sync notes on demand.",
+            "zh-Hans": "连接 Google 账号后，可按需备份偏好设置和同步笔记。",
+            "hi": "ज़रूरत पर सेटिंग का बैकअप और नोट सिंक करने के लिए Google खाता जोड़ें।",
+            "es": "Conecta una cuenta de Google para guardar preferencias y sincronizar notas cuando quieras.",
+            "ar": "اربط حساب Google لنسخ التفضيلات احتياطيًا ومزامنة الملاحظات عند الطلب.",
+            "fr": "Connectez un compte Google pour sauvegarder vos préférences et synchroniser vos notes à la demande.",
+            "bn": "প্রয়োজনে সেটিংস ব্যাকআপ ও নোট সিঙ্ক করতে Google অ্যাকাউন্ট যুক্ত করুন।",
+            "pt-BR": "Conecte uma conta Google para salvar preferências e sincronizar notas sob demanda.",
+            "ru": "Подключите аккаунт Google для резервного копирования настроек и синхронизации заметок по запросу.",
+            "id": "Hubungkan akun Google untuk mencadangkan preferensi dan menyinkronkan catatan sesuai kebutuhan.",
+            "de": "Verbinde ein Google-Konto, um Einstellungen zu sichern und Notizen bei Bedarf zu synchronisieren.",
+            "tr": "Tercihleri yedeklemek ve gerektiğinde notları eşitlemek için Google hesabını bağlayın.",
+            "ko": "Google 계정을 연결해 설정을 백업하고 필요할 때 메모를 동기화하세요.",
+            "ja": "Google アカウントを接続して、必要に応じて設定のバックアップとノートの同期ができます。"
+          }
+        }
+      ]
+    },
+    {
       "version": "0.8.4",
       "items": [
         {

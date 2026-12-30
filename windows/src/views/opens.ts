@@ -1,10 +1,9 @@
-import { Bridge } from "../core/bridge";
 import { opensError, opensPauseElapsed, type OpensState } from "../core/opens";
 import { State } from "../core/state";
 import { t, tl } from "../i18n/i18n";
 import { h, svg } from "./dom";
 import { ICONS } from "./icons";
-import { actOnOpensCall, changeOpensPause, OpensCalls, OpensPause, readOpensState } from "../island/opens";
+import { actOnOpensCall, changeOpensPause, dialOpens, logOpensDial, opensDialErrorCode, OpensCalls, OpensPause, readOpensState, refreshOpensSip } from "../island/opens";
 import { buildOpensIncomingCall } from "./opens-call";
 
 export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: boolean) => void) {
@@ -17,6 +16,7 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
   let syncedPending = OpensCalls.pending;
   let syncedError = OpensCalls.error;
   let syncedPause = OpensPause.current;
+  let syncedSip = "";
   let surveyRequested = false;
   let dialFeedback: { id: string; extension: string } | null = null;
   let pauseTimer: number | null = null;
@@ -24,8 +24,13 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
   const badgeLabel = h("span", { class: "opens-badge-label", "aria-live": "polite" });
   const elapsed = h("span", { class: "opens-pause-elapsed", role: "timer", hidden: true });
   const badge = h("span", { class: "opens-badge" }, badgeLabel, elapsed);
-  const extension = h("span", { class: "opens-extension" });
+  const extension = h("span", { class: "opens-extension", "aria-live": "polite" });
   const incoming = buildOpensIncomingCall(false);
+  const sipStatus = h("span", { class: "opens-extension", role: "status", hidden: true });
+  const sipConnect = h("button", {
+    type: "button", class: "opens-button", text: "Registrar", hidden: true,
+    onclick: () => { if (!OpensCalls.call && !OpensCalls.dialing) void refreshOpensSip(); },
+  });
   const survey = h("button", {
     type: "button", class: "opens-button opens-survey", hidden: true,
     onclick: async () => {
@@ -47,16 +52,23 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
       }
     },
   }, tl("Hang up"));
+  const mute = h("button", {
+    type: "button", class: "opens-button", hidden: true,
+    onclick: () => void actOnOpensCall("mute"),
+  });
   const callError = h("div", { class: "opens-feedback", "data-kind": "error", role: "status" });
   const message = h("div", { class: "opens-feedback", role: "status" });
   const reason = h("select", {
     class: "opens-field", "aria-label": tl("Pause reason"), disabled: true,
   });
   const number = h("input", {
-    type: "tel", inputmode: "tel", maxlength: 40, autocomplete: "off",
+    type: "text", inputmode: "text", maxlength: 40, autocomplete: "off", spellcheck: "false",
     class: "opens-field", placeholder: tl("Phone number with area code…"),
     "aria-label": tl("Phone number with area code…"),
   });
+  const dialChannel = h("select", {
+    class: "opens-field opens-dial-channel", "aria-label": "Canal de discagem", title: "Canal de discagem", hidden: true,
+  }, h("option", { value: "", text: "Auto" }), h("option", { value: "PJSIP", text: "PJSIP" }));
   const refresh = h("button", {
     type: "button", class: "opens-button opens-refresh",
     title: tl("Refresh Opens status"), "aria-label": tl("Refresh Opens status"),
@@ -69,7 +81,8 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
     type: "button", class: "opens-button", onclick: () => void changePause(true),
   }, tl("End pause"));
   const dial = h("button", { type: "submit", class: "opens-button" }, tl("Call"));
-  const dialForm = h("form", { class: "opens-row" }, number, dial);
+  const dialTrigger = h("span", { class: "opens-dial-trigger" }, dial);
+  const dialForm = h("form", { class: "opens-row" }, number, dialChannel, dialTrigger);
   const el = h("div", { class: "int-card opens-card", "aria-label": "Opens Manager" },
     h("div", { class: "int-head opens-head" }, h("b", { text: "Opens Manager" }),
       h("div", { class: "opens-row" }, survey, refresh)),
@@ -81,9 +94,9 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
         h("div", { class: "opens-row" }, pause, unpause),
       ),
       h("div", { class: "opens-block" },
-        h("div", { class: "opens-caption" }, h("b", {}, tl("Quick dial"))),
+        h("div", { class: "opens-caption" }, h("b", {}, tl("Quick dial")), sipStatus, sipConnect),
         dialForm,
-        h("div", { class: "opens-row opens-dial-info" }, extension, hangup),
+        h("div", { class: "opens-row opens-dial-info" }, extension, h("div", { class: "opens-row opens-sip-actions" }, mute, hangup)),
       ),
     ),
     message, callError,
@@ -133,10 +146,11 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
   }
 
   function update() {
+    const sipMode = State.settings.opensPhoneMode === "sip";
     const call = OpensCalls.call;
     const currentPause = OpensPause.current;
     if (state && syncedCall && !call) state.onCall = false;
-    const onCall = call ? call.phase === "active" : !!state?.onCall;
+    const onCall = call ? call.phase === "active" : !!state?.onCall || (sipMode && OpensCalls.centralBusy);
     if ((syncedCall && syncedCall.id !== call?.id) || ((state || call) && !onCall)) surveyRequested = false;
     if (dialFeedback && !busy) {
       if (call?.id === dialFeedback.id) {
@@ -160,8 +174,10 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
     if (badgeLabel.textContent !== status) badgeLabel.textContent = status;
     badge.dataset.status = currentPause ? "busy" : !state ? "" : onCall ? "busy" : "available";
     syncPauseTimer();
-    extension.textContent = state?.extension
-      ? t("Extension: {0}", { 0: state.extension }) : t("Extension: —");
+    const sipDialing = sipMode && call?.phase === "dialing";
+    const dialLabel = sipDialing ? `Chamando ${call.label}…`
+      : state?.extension ? t("Extension: {0}", { 0: state.extension }) : t("Extension: —");
+    if (extension.textContent !== dialLabel) extension.textContent = dialLabel;
     extension.title = extension.textContent;
     pause.textContent = currentPause ? t("Change pause") : t("Pause operator");
     refresh.disabled = busy;
@@ -170,25 +186,55 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
       currentPause?.name?.toLocaleLowerCase("pt-BR") === reason.value.trim().toLocaleLowerCase("pt-BR");
     unpause.hidden = currentPause === null;
     unpause.disabled = busy || !state;
-    const digits = number.value.replace(/\D/g, "").length;
     syncedCall = call;
     syncedPending = OpensCalls.pending;
     syncedError = OpensCalls.error;
     syncedPause = currentPause;
+    syncedSip = sipSnapshot();
+    sipStatus.hidden = !sipMode;
+    const registration = OpensCalls.sipRegistration;
+    sipStatus.textContent = { off: "SIP desconectado", connecting: "Registrando SIP…", registered: "SIP registrado", registrationFailed: "Falha no SIP" }[registration];
+    sipStatus.title = sipStatus.textContent;
+    sipConnect.hidden = !sipMode || !!call || registration === "connecting" || registration === "registered";
+    sipConnect.disabled = OpensCalls.dialing;
+    if (message.dataset.kind === "sip-wait" && (call || !OpensCalls.dialing)) setFeedback("");
     const showCallActions = call?.phase === "ringing" ||
       (call?.phase === "dialing" && !!call.callbackExtension && !!call.autoAnswerFailed);
     incoming.sync(active && showCallActions);
-    survey.hidden = !active || !onCall;
+    survey.hidden = sipMode || !active || !onCall;
     survey.disabled = busy || OpensCalls.pending || surveyRequested;
-    hangup.hidden = showCallActions || (!state?.onCall && !call);
+    hangup.hidden = sipMode ? !sipDialing && call?.phase !== "active" : showCallActions || (!state?.onCall && !call);
     hangup.disabled = OpensCalls.pending;
-    callError.textContent = OpensCalls.error || (call?.autoAnswerFailed
+    mute.hidden = !sipMode || call?.phase !== "active";
+    mute.disabled = OpensCalls.pending;
+    mute.textContent = call?.muted ? "Reativar microfone" : "Silenciar microfone";
+    mute.setAttribute("aria-pressed", String(!!call?.muted));
+    const sipError = sipMode ? OpensCalls.sipError : "";
+    const sipFeedback = sipError && call?.phase === "ringing" ? `${sipError} Use Atender ou Recusar.` : sipError;
+    callError.textContent = OpensCalls.error || sipFeedback || (call?.autoAnswerFailed
       ? (call.autoAnswerError === "callInputUnconfirmed"
         ? t("Opens did not confirm the answer. Check the webphone.")
         : call.autoAnswerError ? opensError(call.autoAnswerError)
           : t("Automatic answer did not complete. Use the call controls or the Opens webphone.")) : "");
     callError.title = callError.textContent;
-    dial.disabled = busy || !state?.extension || state.onCall || !!call || digits < 3 || digits > 20;
+    dialChannel.hidden = !sipMode;
+    dialChannel.disabled = busy || OpensCalls.dialing;
+    dial.disabled = dialBlockReason() !== null;
+  }
+
+  function dialBlockReason() {
+    if (!active) return "cartao_inativo";
+    if (busy) return "operacao_em_andamento";
+    if (!state?.extension) return "sem_ramal";
+    if (OpensCalls.call) return "sessao_existente";
+    if (state.onCall || (State.settings.opensPhoneMode === "sip" && OpensCalls.centralBusy)) return "central_ocupada";
+    if (OpensCalls.dialing) return "discagem_em_andamento";
+    const digits = number.value.replace(/\D/g, "").length;
+    return digits < 3 || digits > 20 ? "numero_invalido" : null;
+  }
+
+  function sipSnapshot() {
+    return `${State.settings.opensPhoneMode}|${OpensCalls.sipRegistration}|${OpensCalls.sipError}|${OpensCalls.centralBusy}|${OpensCalls.dialing}`;
   }
 
   function setFeedback(text: string, kind = "") {
@@ -197,7 +243,7 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
     message.title = kind === "error" ? text : "";
   }
 
-  async function run(operation: (current: () => boolean) => Promise<void>, pending: string) {
+  async function run(operation: (current: () => boolean) => Promise<void>, pending: string, dialing = false) {
     if (!active || busy) return;
     const revision = generation;
     const current = () => active && generation === revision;
@@ -209,6 +255,7 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
     try {
       await operation(current);
     } catch (error) {
+      if (dialing) logOpensDial(`falha fase=discador motivo=${opensDialErrorCode(error)}`);
       if (current()) setFeedback(opensError(error), "error");
     } finally {
       busy = false;
@@ -260,28 +307,42 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
     }, t("Updating Opens pause…"));
   }
 
+  dialTrigger.addEventListener("click", () => {
+    if (dial.disabled) logOpensDial(`acao=ligar origem=botao resultado=bloqueado motivo=${dialBlockReason() ?? "botao_desativado"}`);
+  });
   dialForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (dial.disabled || !state?.extension) return;
+    const block = dialBlockReason();
+    if (block || dial.disabled || !state?.extension) {
+      logOpensDial(`acao=ligar origem=formulario resultado=bloqueado motivo=${block ?? "botao_desativado"}`);
+      return;
+    }
+    logOpensDial("acao=ligar origem=formulario resultado=validado");
     const destination = number.value;
     const from = state.extension;
+    const channel = !dialChannel.hidden && dialChannel.value === "PJSIP" ? "PJSIP" : undefined;
     void run(async (current) => {
-      const id = await Bridge.opensDial(destination, from);
+      const result = await dialOpens(destination, from, channel);
       if (current()) {
         if (number.value === destination) number.value = "";
-        if (id) {
-          dialFeedback = { id, extension: from };
+        if (result.mode === "sip") {
+          if (OpensCalls.dialing && !OpensCalls.call) setFeedback(`Aguardando o retorno no ramal ${result.extension}…`, "sip-wait");
+          else setFeedback("");
+        } else if (result.id) {
+          dialFeedback = { id: result.id, extension: from };
           setFeedback(t("Waiting for extension {0} to answer.", { 0: from }));
         } else {
           setFeedback(t("Opens accepted the dial request. Check the webphone."), "error");
         }
       }
-    }, t("Originating call…"));
+    }, t("Originating call…"), true);
   });
   number.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
-    if (!event.repeat && !dial.disabled) dialForm.requestSubmit(dial);
+    if (event.repeat) return;
+    if (dial.disabled) logOpensDial(`acao=ligar origem=teclado resultado=bloqueado motivo=${dialBlockReason() ?? "botao_desativado"}`);
+    else dialForm.requestSubmit(dial);
   });
   number.addEventListener("input", update);
   reason.addEventListener("change", update);
@@ -292,7 +353,7 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
     holdOpen(true);
     keyboard(true);
   }
-  for (const field of [number, reason]) {
+  for (const field of [number, reason, dialChannel]) {
     field.addEventListener("pointerdown", startEditing);
     field.addEventListener("focus", startEditing);
     field.addEventListener("blur", () => {
@@ -306,7 +367,7 @@ export function buildOpensCard(keyboard: (on: boolean) => void, holdOpen: (on: b
     const visible = State.visibleOverviewPanel === "opens" && !State.paused;
     if (visible === active) {
       if (active && (syncedCall !== OpensCalls.call || syncedPending !== OpensCalls.pending ||
-          syncedError !== OpensCalls.error || syncedPause !== OpensPause.current)) update();
+          syncedError !== OpensCalls.error || syncedPause !== OpensPause.current || syncedSip !== sipSnapshot())) update();
       return;
     }
     active = visible;

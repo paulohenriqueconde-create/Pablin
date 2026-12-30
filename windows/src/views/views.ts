@@ -8,6 +8,7 @@ import { Ticker } from "./ticker";
 import { State, type AgentTask, type OverviewPanel } from "../core/state";
 import { buildTaigaPanel } from "./taiga";
 import { buildAgenda } from "./agenda";
+import { buildVaultPanel } from "./vault";
 import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
 import { createMiniBot } from "../mochi/minibots";
 import { createServiceMochi, SERVICE_MOCHI_COLORS } from "../mochi/service-bots";
@@ -79,7 +80,7 @@ export interface ViewActions {
   /** The island takes the keyboard (a text field in a card) or gives it back. */
   keyboard(on: boolean): void;
   /** Something is being typed in a card: the island stays open until it is sent or cleared. */
-  holdOpen(on: boolean, source?: "launch" | "spotify" | "opens" | "ponto" | "whatsapp" | "taiga" | "agenda"): void;
+  holdOpen(on: boolean, source?: "launch" | "spotify" | "opens" | "ponto" | "whatsapp" | "taiga" | "agenda" | "vault"): void;
   /** A Claude Code session was started from the launch card: Mochi is pleased, the island folds. */
   launched(): void;
 }
@@ -183,6 +184,10 @@ export function buildHeader(actions: ViewActions): ViewHost {
     class: "tab tab-agenda", title: tl("Reminder agenda"), "aria-label": tl("Reminder agenda"),
     onclick: () => { actions.blip(); actions.showOverviewPanel("agenda"); },
   }, svg(ICONS.timer, 17));
+  const tabVault = h("button", {
+    class: "tab tab-vault", type: "button", title: "Notas / Cards", "aria-label": "Notas / Cards",
+    onclick: () => { actions.blip(); actions.showOverviewPanel("vault"); },
+  }, svg(ICONS.noteLine, 17, { stroke: 1.7 }));
 
   const gearBtn = h("button", { title: tl("Settings"), onclick: () => go("settings") }, svg(ICONS.gearLine, 18, { stroke: 1.6 }));
   const soundBtn = h("button", { title: tl("Mute"), onclick: () => actions.toggleSound() }, svg(ICONS.speakerLine, 18, { stroke: 1.6 }));
@@ -209,7 +214,7 @@ export function buildHeader(actions: ViewActions): ViewHost {
   const el = h(
     "div",
     { id: "header" },
-    h("div", { class: "tabs" }, tabHome, tabChat, tabDrop, tabLaunch, tabDiscord, tabLauncher, tabSystem, tabPulso, tabOpens, tabGame, tabTaiga, tabAgenda),
+    h("div", { class: "tabs" }, tabHome, tabVault, tabChat, tabDrop, tabLaunch, tabDiscord, tabLauncher, tabSystem, tabPulso, tabOpens, tabGame, tabTaiga, tabAgenda),
     h("div", { class: "header-actions" }, planPills, gearBtn, soundBtn, closeBtn),
   );
   const headerActions = el.lastElementChild as HTMLElement;
@@ -245,6 +250,9 @@ export function buildHeader(actions: ViewActions): ViewHost {
       tabAgenda.style.display = State.os === "windows" ? "" : "none";
       tabAgenda.classList.toggle("on", panel === "agenda");
       tabAgenda.setAttribute("aria-pressed", String(panel === "agenda"));
+      tabVault.style.display = State.os === "windows" ? "" : "none";
+      tabVault.classList.toggle("on", panel === "vault");
+      tabVault.setAttribute("aria-pressed", String(panel === "vault"));
       tabDiscord.classList.toggle("on", onDiscord);
       tabDiscord.setAttribute("aria-pressed", String(onDiscord));
       tabDiscord.style.display = discordEnabled ? "" : "none";
@@ -342,8 +350,12 @@ function buildOverview(actions: ViewActions): ViewHost {
     keyboard: actions.keyboard,
     holdOpen: (on) => actions.holdOpen(on, "agenda"),
   });
+  const vault = buildVaultPanel({
+    keyboard: actions.keyboard,
+    holdOpen: (on) => actions.holdOpen(on, "vault"),
+  });
   const media = buildSystemMediaCard(actions.compactMedia);
-  const panels = { launcher, system, pulso, opens, game, ponto, taiga, agenda, media };
+  const panels = { launcher, system, pulso, opens, game, ponto, taiga, agenda, vault, media };
   // WhatsApp's card too: its reply field keeps the draft and the keyboard while messages arrive.
   // Mail's card too (classic Outlook): the search field keeps its text and the keyboard.
   const mailCard = buildMailCard({ keyboard: (on) => actions.keyboard(on) });
@@ -374,6 +386,7 @@ function buildOverview(actions: ViewActions): ViewHost {
     const panel = !State.paused && !planCardOpen() && !document.hidden ? State.visibleOverviewPanel : null;
     taiga.sync(panel === "taiga");
     agenda.sync(panel === "agenda");
+    vault.sync(panel === "vault");
   };
   // The overview is no longer synced after it closes, so stop activity on the state change.
   State.subscribe(() => {
@@ -507,7 +520,7 @@ function buildOverview(actions: ViewActions): ViewHost {
         if (panel === "opens") opens.syncPauseTimer();
         if (panel === "game") game.sync();
         if (panel === "ponto") ponto.sync(!State.paused);
-        if (panel === "taiga" || panel === "agenda") syncPanelVisibility();
+        if (panel === "taiga" || panel === "agenda" || panel === "vault") syncPanelVisibility();
         if (panel === "media") media.sync();
       } else if (task && diff) {
         const key = `diff~${task.id}~${diff.id}`;

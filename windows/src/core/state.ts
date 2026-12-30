@@ -17,6 +17,7 @@ import type { DiscordPreferences } from "./discord";
 import type { LauncherPreferences } from "./launcher";
 import { GAME_MODE_OFF } from "./gamemode";
 import { YandexMusic, yandexMusicPlaying } from "./yandex-music";
+import { OPENS_SIP_DOMAIN, OPENS_SIP_WS, type OpensPhoneMode } from "./opens";
 
 export type AgentSource = "claudeCode" | "n8n" | "agent";
 export type PillBadge = "approval" | "notice" | "finished" | "error";
@@ -110,6 +111,10 @@ export interface Settings {
   opensAutoAnswer: boolean;
   opensExtension: string;
   opensTechChannel: string;
+  opensPhoneMode: OpensPhoneMode;
+  opensSipWsUrl: string;
+  opensSipDomain: string;
+  opensSipMicrophone: boolean;
   gameModeQuiet: boolean;
   soundEnabled: boolean;
   soundVolume: number;
@@ -212,6 +217,10 @@ export const DEFAULT_SETTINGS: Settings = {
   opensAutoAnswer: false,
   opensExtension: "",
   opensTechChannel: "",
+  opensPhoneMode: "webphone",
+  opensSipWsUrl: OPENS_SIP_WS,
+  opensSipDomain: OPENS_SIP_DOMAIN,
+  opensSipMicrophone: false,
   gameModeQuiet: true,
   soundEnabled: true,
   soundVolume: 0.12,
@@ -628,6 +637,6 @@ class AppState {
   }
 }
 
-export type OverviewPanel = "launcher" | "system" | "pulso" | "opens" | "game" | "ponto" | "taiga" | "agenda" | "media";
+export type OverviewPanel = "launcher" | "system" | "pulso" | "opens" | "game" | "ponto" | "taiga" | "agenda" | "vault" | "media";
 
 export const State = new AppState();

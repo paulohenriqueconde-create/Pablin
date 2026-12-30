@@ -2,8 +2,10 @@ use tauri::{AppHandle, Url};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2PermissionRequestedEventArgs3, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY,
 };
+use tauri::Manager;
 use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
 use wv2_core::{Interface, PWSTR};
 
@@ -34,6 +36,7 @@ pub fn install(app: &AppHandle) {
         return;
     };
     let origin = island_url(app).origin();
+    let app = app.clone();
     let result = window.with_webview(move |webview| unsafe {
         let core = match webview.controller().CoreWebView2() {
             Ok(core) => core,
@@ -51,6 +54,7 @@ pub fn install(app: &AppHandle) {
             args.PermissionKind(&mut kind)?;
             if kind != COREWEBVIEW2_PERMISSION_KIND_CAMERA
                 && kind != COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION
+                && kind != COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
             {
                 return Ok(());
             }
@@ -58,12 +62,22 @@ pub fn install(app: &AppHandle) {
             let mut raw_uri = PWSTR::null();
             args.Uri(&mut raw_uri)?;
             let uri = take_pwstr(raw_uri);
-            if !Url::parse(&uri).is_ok_and(|url| url.origin() == origin) {
+            let trusted = Url::parse(&uri).is_ok_and(|url| url.origin() == origin);
+            let microphone = kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE;
+            if !trusted && !microphone {
                 return Ok(());
             }
 
             if let Ok(args) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
                 args.SetSavesInProfile(false)?;
+            }
+            if microphone && (!trusted || !app.try_state::<crate::Shared>().is_some_and(|shared| {
+                shared.settings.lock().is_ok_and(|settings| {
+                    settings.opens_enabled && settings.opens_phone_mode == crate::opens::PhoneMode::Sip &&
+                        settings.opens_sip_microphone
+                })
+            })) {
+                return args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
             }
             args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)
         }));

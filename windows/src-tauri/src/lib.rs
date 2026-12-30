@@ -26,6 +26,8 @@ mod taiga;
 mod files;
 mod flow;
 mod github;
+mod google_auth;
+mod google_drive;
 mod herdr;
 mod hooks;
 mod i18n;
@@ -40,6 +42,7 @@ mod log;
 mod mail;
 mod net;
 mod notes;
+mod oauth_loopback;
 mod openai_compat;
 mod phone_link;
 mod pipe;
@@ -58,6 +61,7 @@ mod spotify;
 mod system_controls;
 mod tray;
 mod update;
+mod vault;
 mod voice;
 mod yandex_music;
 #[cfg(windows)]
@@ -125,13 +129,9 @@ fn boot(app: AppHandle, shared: State<Shared>) -> BootInfo {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
-    let (settings, position_changed, autostart_changed, shortcuts_changed) = {
+    let (settings, previous) = {
         let mut current = shared.settings.lock().unwrap();
         let offset = island::clamp_vertical_offset(settings.island_vertical_offset);
-        let position_changed = current.screen != settings.screen || current.island_vertical_offset != offset
-            || current.island_edge != settings.island_edge;
-        let autostart_changed = current.autostart != settings.autostart;
-        let shortcuts_changed = current.shortcuts != settings.shortcuts;
         // Where Mochi sits on the desktop is desktop.rs's to say, not a webview's.
         let mut settings = settings.clone();
         settings.launcher = current.launcher.clone();
@@ -153,12 +153,21 @@ fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
         settings.phone_chat_models = current.phone_chat_models.clone();
         // Antigravity approvals: only their own switch changes them (agy_approvals.rs).
         settings.agy_approvals_enabled = current.agy_approvals_enabled;
-        *current = settings;
-        (current.clone(), position_changed, autostart_changed, shortcuts_changed)
+        let previous = std::mem::replace(&mut *current, settings);
+        (current.clone(), previous)
     };
     if let Err(err) = settings::save(&settings) {
         log::line(format!("could not save settings: {err}"));
     }
+    notify_settings_saved(&app, &shared, &previous, settings);
+}
+
+fn notify_settings_saved(app: &AppHandle, shared: &Shared, previous: &Settings, settings: Settings) {
+    let position_changed = previous.screen != settings.screen
+        || previous.island_vertical_offset != settings.island_vertical_offset
+        || previous.island_edge != settings.island_edge;
+    let autostart_changed = previous.autostart != settings.autostart;
+    let shortcuts_changed = previous.shortcuts != settings.shortcuts;
     if autostart_changed {
         let manager = app.autolaunch();
         let result = if settings.autostart { manager.enable() } else { manager.disable() };
@@ -167,20 +176,20 @@ fn save_settings(app: AppHandle, shared: State<Shared>, settings: Settings) {
         }
     }
     if position_changed {
-        island::apply_geometry(&app, &settings, &shared.gate);
+        island::apply_geometry(app, &settings, &shared.gate);
         #[cfg(windows)]
-        island::refresh_pill_region(&app, &shared.gate);
+        island::refresh_pill_region(app, &shared.gate);
     }
-    integrations::settings_saved(&app, &settings.active_integrations);
-    spotify::sync(&app, &settings.active_integrations);
+    integrations::settings_saved(app, &settings.active_integrations);
+    spotify::sync(app, &settings.active_integrations);
     whatsapp::sync(&settings.active_integrations);
-    opens::sync_calls(&app);
-    yandex_music::sync(&app, &settings.active_integrations);
+    opens::sync_calls(app);
+    yandex_music::sync(app, &settings.active_integrations);
     if shortcuts_changed {
-        shortcuts::apply(&app, &settings.shortcuts);
+        shortcuts::apply(app, &settings.shortcuts);
     }
     if i18n::set_picked(&settings.language) {
-        language_changed(&app);
+        language_changed(app);
     }
     // Keep the other window in step (island ⇄ settings window).
     let _ = app.emit("settings-changed", settings);
@@ -1282,6 +1291,16 @@ pub fn run() {
             spotify::spotify_play_track,
             spotify::spotify_play_context,
             spotify::spotify_play_tracks,
+            google_auth::google_login,
+            google_auth::google_logout,
+            google_auth::google_session_status,
+            google_drive::drive_sync_config_push,
+            google_drive::drive_sync_config_pull,
+            vault::vault_list_notes,
+            vault::vault_read_note,
+            vault::vault_save_note,
+            vault::vault_delete_note,
+            vault::vault_sync,
             system_controls::get_system_controls,
             system_controls::get_screen_brightness,
             system_controls::toggle_bluetooth,
@@ -1303,6 +1322,9 @@ pub fn run() {
             pulso::pulso_clear_credential,
             pulso::pulso_test_connection,
             opens::opens_credential_kind,
+            opens::opens_sip_has_password,
+            opens::opens_sip_set_password,
+            opens::opens_sip_config,
             opens::opens_set_credential,
             opens::opens_clear_credential,
             opens::opens_test_connection,

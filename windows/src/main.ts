@@ -5,6 +5,7 @@ import "./mochi/minibots.css";
 import "./views/ponto.css";
 import "./views/taiga.css";
 import "./views/agenda.css";
+import "./views/vault.css";
 import { Bridge, IS_TAURI, onEvent } from "./core/bridge";
 import { dueAgendaItems } from "./core/agenda";
 import { Sound } from "./core/sound";
@@ -72,6 +73,7 @@ async function main() {
   // Rust shows the tray and its errors in the same language as the webview.
   void Bridge.setSystemLanguages(systemLanguages());
   island.applySettings();
+  // The island owns the Opens connection even while collapsed.
   void registerOpensCallHandlers();
   State.loadIntegrationTasks();
   if (boot && !boot.cursorPoll) island.followPageCursor();

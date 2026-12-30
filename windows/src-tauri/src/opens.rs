@@ -13,6 +13,9 @@ use tokio::sync::Mutex;
 mod calls;
 
 const KEY: &str = "opens-credential";
+const SIP_KEY: &str = "opens-sip-password";
+pub(crate) const SIP_WS_URL: &str = "wss://cl4750sr2.sip.opens.com.br:8089/ws";
+pub(crate) const SIP_DOMAIN: &str = "cl4750sr2.sip.opens.com.br";
 const LOGIN: &str = "https://manager.opens.com.br/auth/login";
 const USER: &str = "https://cservice.opens.com.br/companies/users/search";
 const PAUSE_STATUS: &str = "https://cservice.opens.com.br/companies/availability-records/pause";
@@ -68,6 +71,51 @@ pub enum Error {
     CallInputUnconfirmed,
     CallInputBlocked,
     SurveyUnavailable,
+    SipMissingCredential,
+    SipInvalidServer,
+    SipMicrophoneConsent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PhoneMode {
+    #[default]
+    Webphone,
+    Sip,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SipConfig {
+    extension: String,
+    password: String,
+    domain: String,
+    ws_url: String,
+    microphone: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct SipScope {
+    extension: String,
+    domain: String,
+    ws_url: String,
+}
+
+impl SipScope {
+    fn read(shared: &crate::Shared) -> Result<Self, Error> {
+        let settings = shared.settings.lock().map_err(|_| Error::Unavailable)?;
+        Ok(Self {
+            extension: settings.opens_extension.trim().to_owned(),
+            domain: settings.opens_sip_domain.to_ascii_lowercase(),
+            ws_url: settings.opens_sip_ws_url.clone(),
+        })
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct SipCredential {
+    scope: SipScope,
+    password: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -322,7 +370,10 @@ async fn request_with_auth(
             drop(response);
             send(build(client), &renewed).await
         }
-        Err(_) if keep_rejection => Ok(response),
+        Err(error) if keep_rejection => {
+            log_dial_error("renovacao_autenticacao", error);
+            Ok(response)
+        }
         Err(error) => Err(error),
     }
 }
@@ -516,7 +567,7 @@ fn settings_window(window: &WebviewWindow) -> Result<(), Error> {
 fn island_settings(
     window: &WebviewWindow,
     shared: &crate::Shared,
-) -> Result<(String, String, bool), Error> {
+) -> Result<(String, String, bool, PhoneMode), Error> {
     if !cfg!(windows) || window.label() != crate::island::WINDOW_LABEL {
         return Err(Error::Unavailable);
     }
@@ -528,7 +579,99 @@ fn island_settings(
         settings.opens_extension.clone(),
         settings.opens_tech_channel.clone(),
         settings.opens_auto_answer,
+        settings.opens_phone_mode,
     ))
+}
+
+fn is_sip_host(host: &str) -> bool {
+    host.to_ascii_lowercase()
+        .strip_suffix(".sip.opens.com.br")
+        .is_some_and(|prefix| {
+            prefix.split('.').all(|label| {
+                !label.is_empty() && label.len() <= 63 &&
+                !label.starts_with('-') && !label.ends_with('-') &&
+                label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+        })
+}
+
+fn sip_server(ws_url: &str, domain: &str) -> Result<(), Error> {
+    let url = reqwest::Url::parse(ws_url).map_err(|_| Error::SipInvalidServer)?;
+    if url.scheme() == "wss" && url.host_str().is_some_and(is_sip_host) && is_sip_host(domain)
+        && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none()
+    {
+        Ok(())
+    } else {
+        Err(Error::SipInvalidServer)
+    }
+}
+
+async fn sip_password(scope: SipScope) -> Result<Option<String>, Error> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = crate::secrets::internal_entry(SIP_KEY).map_err(|_| Error::CredentialStore)?;
+        match entry.get_password() {
+            Ok(value) => {
+                let saved: SipCredential = serde_json::from_str(&value).map_err(|_| Error::CredentialStore)?;
+                Ok((saved.scope == scope).then_some(saved.password))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(Error::CredentialStore),
+        }
+    })
+    .await
+    .map_err(|_| Error::CredentialStore)?
+}
+
+#[tauri::command]
+pub async fn opens_sip_has_password(window: WebviewWindow, shared: State<'_, crate::Shared>) -> Result<bool, Error> {
+    settings_window(&window)?;
+    Ok(sip_password(SipScope::read(&shared)?).await?.is_some())
+}
+
+#[tauri::command]
+pub async fn opens_sip_set_password(window: WebviewWindow, shared: State<'_, crate::Shared>, password: String) -> Result<(), Error> {
+    settings_window(&window)?;
+    if password.len() > 1_024 || password.chars().any(char::is_control) {
+        return Err(Error::InvalidCredential);
+    }
+    let value = if password.is_empty() {
+        String::new()
+    } else {
+        let scope = SipScope::read(&shared)?;
+        sip_server(&scope.ws_url, &scope.domain)?;
+        let value = serde_json::to_string(&SipCredential { scope, password })
+            .map_err(|_| Error::InvalidCredential)?;
+        if value.len() > 2_560 {
+            return Err(Error::InvalidCredential);
+        }
+        value
+    };
+    tauri::async_runtime::spawn_blocking(move || crate::secrets::set_internal(SIP_KEY, &value))
+        .await
+        .map_err(|_| Error::CredentialStore)?
+        .map_err(|_| Error::CredentialStore)?;
+    let _ = window.emit_to(crate::island::WINDOW_LABEL, "opens-sip-credential-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn opens_sip_config(window: WebviewWindow, shared: State<'_, crate::Shared>) -> Result<SipConfig, Error> {
+    let (_, _, _, mode) = island_settings(&window, &shared)?;
+    if mode != PhoneMode::Sip {
+        return Err(Error::Disabled);
+    }
+    let scope = SipScope::read(&shared)?;
+    let SipScope { extension: extension_override, ws_url, domain } = scope.clone();
+    let microphone = shared.settings.lock().map_err(|_| Error::Unavailable)?.opens_sip_microphone;
+    sip_server(&ws_url, &domain)?;
+    let password = sip_password(scope).await?.ok_or(Error::SipMissingCredential)?;
+    let extension = match extension(&extension_override) {
+        Some(value) => value.to_owned(),
+        None => user(&token(None).await?).await?.endpoint.map(TextOrNumber::text)
+            .filter(|value| extension(value).is_some()).ok_or(Error::MissingExtension)?,
+    };
+    Ok(SipConfig { extension, password, domain, ws_url, microphone })
 }
 
 #[tauri::command]
@@ -626,7 +769,7 @@ pub async fn opens_get_state(
     window: WebviewWindow,
     shared: State<'_, crate::Shared>,
 ) -> Result<OperatorState, Error> {
-    let (override_extension, _, _) = island_settings(&window, &shared)?;
+    let (override_extension, _, _, _) = island_settings(&window, &shared)?;
     let auth = token(None).await?;
     let (user, status, pauses) =
         tokio::try_join!(user(&auth), pause_status(&auth), pause_reasons(&auth))?;
@@ -692,6 +835,13 @@ pub async fn opens_unpause(
     Ok(())
 }
 
+fn log_dial_error(stage: &str, error: Error) -> Error {
+    crate::log::line(format!(
+        "[opens-discagem rust] falha fase={stage} motivo={error:?}"
+    ));
+    error
+}
+
 #[tauri::command]
 pub async fn opens_dial(
     app: AppHandle,
@@ -699,8 +849,30 @@ pub async fn opens_dial(
     shared: State<'_, crate::Shared>,
     to: String,
     from_override: Option<String>,
+    phone_mode: PhoneMode,
 ) -> Result<Option<String>, Error> {
-    let (saved_extension, tech_channel, auto_answer) = island_settings(&window, &shared)?;
+    crate::log::line(format!(
+        "[opens-discagem rust] fase=validacao modo={phone_mode:?}"
+    ));
+    let (saved_extension, tech_channel, auto_answer, mode) = island_settings(&window, &shared)
+        .map_err(|error| log_dial_error("configuracao", error))?;
+    if mode != phone_mode {
+        return Err(log_dial_error("modo", Error::CallChanged));
+    }
+    if mode == PhoneMode::Sip {
+        let microphone_allowed = shared.settings.lock()
+            .map_err(|_| log_dial_error("configuracao", Error::Unavailable))?
+            .opens_sip_microphone;
+        if !microphone_allowed {
+            return Err(log_dial_error("microfone", Error::SipMicrophoneConsent));
+        }
+        let registered = from_override.as_deref()
+            .and_then(extension)
+            .ok_or_else(|| log_dial_error("ramal", Error::MissingExtension))?;
+        if extension(&saved_extension).is_some_and(|configured| registered != configured) {
+            return Err(log_dial_error("ramal", Error::CallChanged));
+        }
+    }
     let (to, explicit_tech) = if let Some(number) = to.trim().strip_prefix("PJSIP/") {
         (number, Some("PJSIP"))
     } else if let Some(number) = to.trim().strip_prefix("SIP/") {
@@ -715,30 +887,41 @@ pub async fn opens_dial(
         .map(char::from)
         .collect();
     if !(3..=20).contains(&digits.len()) {
-        return Err(Error::InvalidNumber);
+        return Err(log_dial_error("numero", Error::InvalidNumber));
     }
-    let auth = token(None).await?;
+    let auth = token(None)
+        .await
+        .map_err(|error| log_dial_error("autenticacao", error))?;
     let from = if let Some(from) = from_override
         .as_deref()
         .filter(|value| !value.trim().is_empty())
     {
-        extension(from).ok_or(Error::MissingExtension)?.to_owned()
+        extension(from)
+            .ok_or_else(|| log_dial_error("ramal", Error::MissingExtension))?
+            .to_owned()
     } else if let Some(from) = extension(&saved_extension) {
         from.to_owned()
     } else {
         user(&auth)
-            .await?
+            .await
+            .map_err(|error| log_dial_error("perfil", error))?
             .endpoint
             .map(TextOrNumber::text)
             .filter(|value| extension(value).is_some())
-            .ok_or(Error::MissingExtension)?
+            .ok_or_else(|| log_dial_error("ramal", Error::MissingExtension))?
     };
     let mut params = vec![("from", from.as_str()), ("to", digits.as_str())];
-    let configured_tech =
-        matches!(tech_channel.as_str(), "SIP" | "PJSIP").then_some(tech_channel.as_str());
-    if let Some(tech) = explicit_tech.or(configured_tech) {
+    let configured_tech = (mode == PhoneMode::Webphone
+        && matches!(tech_channel.as_str(), "SIP" | "PJSIP"))
+    .then_some(tech_channel.as_str());
+    let tech = explicit_tech.or(configured_tech);
+    if let Some(tech) = tech {
         params.push(("tech_channel", tech));
     }
+    crate::log::line(format!(
+        "[opens-discagem rust] fase=click_to_call resultado=enviando tech_channel={}",
+        tech.unwrap_or("omitido")
+    ));
     let response = request_with_auth(
         |client| {
             client
@@ -751,15 +934,26 @@ pub async fn opens_dial(
         true,
     )
     .await
-    .map_err(|error| match error {
+    .map_err(|error| match log_dial_error("click_to_call", error) {
         Error::Unavailable => Error::DialUnconfirmed,
         error => error,
     })?;
     let status = response.status();
+    crate::log::line(format!(
+        "[opens-discagem rust] fase=resposta_http status={}", status.as_u16()
+    ));
     let body = crate::net::read_capped(response, 32 * 1024)
         .await
-        .unwrap_or_default();
-    let channel = dial_channel(status, &body)?;
+        .unwrap_or_else(|_| {
+            crate::log::line("[opens-discagem rust] falha fase=resposta_http motivo=leitura_do_corpo");
+            Vec::new()
+        });
+    let channel = dial_channel(status, &body).map_err(|error| log_dial_error("resposta_http", error))?;
+    crate::log::line("[opens-discagem rust] fase=click_to_call resultado=aceito");
+    if mode == PhoneMode::Sip {
+        // The island owns the RTC session. Never start a browser callback probe.
+        return Ok(Some(channel));
+    }
     Ok(calls::originated(&app, digits, from, channel, auto_answer))
 }
 
@@ -825,7 +1019,10 @@ pub async fn opens_call_action(
     action: calls::Action,
     call_id: Option<String>,
 ) -> Result<(), Error> {
-    island_settings(&window, &shared)?;
+    let (_, _, _, mode) = island_settings(&window, &shared)?;
+    if mode != PhoneMode::Webphone {
+        return Err(Error::CallControl);
+    }
     calls::act(app, action, call_id).await
 }
 
